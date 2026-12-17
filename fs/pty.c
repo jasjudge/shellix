@@ -13,9 +13,11 @@ extern struct tty_driver pty_slave;
 // when the master cleans up it hangs up the slave, making any operation that references the master unreachable
 
 static void pty_slave_init_inode(struct tty *tty) {
-    tty->pty.uid = current->euid;
+    // The app opens terminals from its main thread, which has no process after a session has exited
+    // (for example the preview in Settings → Appearance), so root owns those.
     // TODO make these mount options
-    tty->pty.gid = current->egid;
+    tty->pty.uid = current != NULL ? current->euid : 0;
+    tty->pty.gid = current != NULL ? current->egid : 0;
     tty->pty.perms = 0620;
 }
 

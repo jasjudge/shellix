@@ -4,6 +4,7 @@ Changes made in this fork by [jasjudge](https://github.com/jasjudge), compared t
 
 ## Unreleased: ARM64
 
+- Fixed a crash when opening Settings → Appearance after typing `exit`, or after Reset Repositories or Upgrade Alpine Linux. The preview terminal there tried to read the owner from a process that wasn't there anymore.
 - A website for Shellix in `docs/` (Home, About, Support and Privacy, light and dark), for GitHub Pages at shellix.jasjudge.com (`docs/CNAME`). The Apps page (`docs/apps.html`) lists the apps in shellix-repo (now at shellix-repo.jasjudge.com) from its `apps.json`, with Add to Shellix and the install command, so the Apps tab stays on the site. The site is published by `.github/workflows/pages.yml` only when `docs/` changes. It gives App Store Connect its Marketing, Support and Privacy Policy URLs. In dark mode the site shows the Plum Stack Cream icon. The README pictures are new too, in the brand colors.
 - New app icon in the new brand colors (orchid and gold): a stack of glass windows with a gold `>_`. All the alternate icons are new too: Plum Stack Cream (the main icon on a cream background in light mode), Orchid, White, Night Plum, Glass Pane, Prompt Lines, Cream, Gold Front, Workspace, and new versions of Braces, Fold and Pixel. Keycap, Midnight, Nautilus, Paper and Phosphor were removed; anyone who chose one of them gets the default icon. The icons are Icon Composer files in `app/Icons`, so on iOS 26 and later they have the Liquid Glass look, and each has a light, dark and tinted version. Settings → App Icon has Automatic, Always Light and Always Dark at the top: Always Light keeps the light version in dark mode, and Always Dark the other way round. For this, each icon has `-light` and `-dark` copies, made by `app/Icons/variants.py`. Xcode makes the flat pictures for older iOS versions, so `app/gen_icons.py` and its two build steps were removed. Building now needs Xcode 26 or later.
 - Settings → Debug Report (in TestFlight builds and builds from Xcode, not in the App Store): Send Test Results opens an email to shellix@jasjudge.com with the latest shellix-test results attached, or the share sheet when Mail isn't set up. It's greyed out until shellix-test has run. `/proc/ish/report` gives the results file name and takes the results.
@@ -322,6 +323,7 @@ Changes made in this fork by [jasjudge](https://github.com/jasjudge), compared t
 - `fs/proc/ish.h` (renamed to `fs/proc/shellix.h`)
 - `fs/proc/pid.c`
 - `fs/proc/root.c`
+- `fs/pty.c`
 - `fs/real.c`
 - `fs/real.h`
 - `fs/sock.c`
