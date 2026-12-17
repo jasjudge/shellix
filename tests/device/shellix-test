@@ -150,6 +150,11 @@ check() {
 # what else is running, to find programs left over from an earlier check: program names only
 running() {
     { echo "   running when it was stopped:"; ps -o pid,ppid,stat,comm 2>/dev/null | sed 's/^/   :  /'; } > "$W/.ps"
+    # a check that started a server (like ssh) leaves its log here; the end of it shows why the server stopped
+    if [ -s "$W/sshd.log" ]; then
+        echo "   end of the ssh server log:"
+        tail -n 20 "$W/sshd.log" | sed -e 's/[0-9]\{1,3\}\(\.[0-9]\{1,3\}\)\{3\}/x.x.x.x/g' | hide_host | sed 's/^/   :  /'
+    fi >> "$W/.ps"
 }
 HOST=$(hostname 2>/dev/null)
 hide_host() { if [ -n "$HOST" ]; then awk -v h="$HOST" '{ while ((i = index($0, h)) > 0) $0 = substr($0, 1, i - 1) "HOST" substr($0, i + length(h)); print }'; else cat; fi; }
