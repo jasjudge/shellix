@@ -29,6 +29,16 @@
     [self.innerDelegate scrollViewDidScroll:scrollView];
 }
 
+- (void)scrollViewDidEndDragging:(UIScrollView *)scrollView willDecelerate:(BOOL)decelerate {
+    if ([self.innerDelegate respondsToSelector:_cmd])
+        [self.innerDelegate scrollViewDidEndDragging:scrollView willDecelerate:decelerate];
+}
+
+- (void)scrollViewDidEndDecelerating:(UIScrollView *)scrollView {
+    if ([self.innerDelegate respondsToSelector:_cmd])
+        [self.innerDelegate scrollViewDidEndDecelerating:scrollView];
+}
+
 - (id)forwardingTargetForSelector:(SEL)aSelector {
     if ([self.innerDelegate respondsToSelector:aSelector])
         return self.innerDelegate;

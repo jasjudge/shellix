@@ -66,6 +66,9 @@ let decoder = new TextDecoder();
 exports.write = (data) => {
     term.io.writeUTF16(decoder.decode(lib.codec.stringToCodeUnitArray(data)));
     syncProp('applicationCursor', term.keyboard.applicationCursor);
+    if (primaryScrollback !== null && term.scrollbackRows_.length > 200)
+        realClearScrollback.call(term); // can't be reached, so don't let it grow
+    syncScrollMode();
 };
 // Show earlier output again after the page was reloaded. The terminal's automatic answers to questions in it (like
 // where the cursor is) were already sent the first time, so they're not sent again.
@@ -78,8 +81,13 @@ exports.replay = (data) => {
         replaying = false;
     }
 };
+let collectedInput = null;
 term.io.sendString = (data) => {
-    if (!replaying)
+    if (replaying)
+        return;
+    if (collectedInput !== null)
+        collectedInput += data;
+    else
         native.sendInput(data);
 };
 term.io.onVTKeyStroke = (data) => {
@@ -181,6 +189,81 @@ hterm.ScrollPort.prototype.syncScrollHeight = function() {
 };
 term.scrollPort_.screen_.addEventListener('scroll', syncScroll);
 
+// Full-screen programs (less, vim, tmux, ...) use the alternate screen, which has no scrollback. hterm adds the lines that
+// scroll off it to the normal scrollback, so give it its own, and bring the normal one back afterwards.
+let primaryScrollback = null;
+const realSetAlternateMode = hterm.Terminal.prototype.setAlternateMode;
+hterm.Terminal.prototype.setAlternateMode = function(state) {
+    if (state != this.isPrimaryScreen())
+        return;
+    if (state) {
+        primaryScrollback = this.scrollbackRows_;
+        this.scrollbackRows_ = [];
+    } else {
+        this.scrollbackRows_ = primaryScrollback;
+        primaryScrollback = null;
+    }
+    this.scrollPort_.resetCache();
+    realSetAlternateMode.call(this, state);
+    this.scrollEnd();
+};
+const realClearScrollback = hterm.Terminal.prototype.clearScrollback;
+hterm.Terminal.prototype.clearScrollback = function() {
+    if (primaryScrollback !== null)
+        primaryScrollback.length = 0;
+    realClearScrollback.call(this);
+};
+
+// When a program asked for mouse events or uses the alternate screen, scrolling is up to the program. Native code then
+// calls scrollProgram instead of newScrollTop.
+const reportsWheel = () => term.vt.mouseReport != term.vt.MOUSE_REPORT_DISABLED && term.vt.mouseReport != term.vt.MOUSE_REPORT_PRESS;
+let lastScrollMode = null;
+function syncScrollMode() {
+    const mode = reportsWheel() || !term.isPrimaryScreen();
+    if (mode === lastScrollMode || !webkit.messageHandlers.programScrolls)
+        return;
+    lastScrollMode = mode;
+    unsentScroll = 0;
+    native.programScrolls(mode);
+}
+exports.resendScrollMode = () => {
+    lastScrollMode = null;
+    syncScrollMode();
+};
+// Scroll up by this many pixels (or down, if it's negative), at this position. Programs get mouse wheel events if they
+// asked for them, and arrow keys otherwise, like in other terminals.
+let unsentScroll = 0;
+exports.scrollProgram = (distance, x, y) => {
+    const {width, height} = term.scrollPort_.characterSize;
+    unsentScroll += distance;
+    const lines = Math.trunc(unsentScroll / height);
+    if (lines == 0)
+        return;
+    unsentScroll -= lines * height;
+    const count = Math.min(Math.abs(lines), term.screenSize.height);
+    if (!reportsWheel()) {
+        const start = term.keyboard.applicationCursor ? '\x1bO' : '\x1b[';
+        native.sendInput((start + (lines > 0 ? 'A' : 'B')).repeat(count));
+        return;
+    }
+    const padding = term.scrollPort_.screenPaddingSize;
+    const cell = (position, size, max) => lib.f.clamp(Math.floor((position - padding) / size) + 1, 1, max);
+    const event = {
+        type: 'wheel',
+        deltaY: -lines,
+        terminalRow: cell(y - term.scrollPort_.visibleRowTopMargin, height, term.screenSize.height),
+        terminalColumn: cell(x, width, term.screenSize.width),
+        preventDefault: () => {},
+    };
+    collectedInput = '';
+    for (let i = 0; i < count; i++)
+        term.vt.onTerminalMouse_(event);
+    const input = collectedInput;
+    collectedInput = null;
+    if (input != '')
+        native.sendInput(input);
+};
+
 exports.updateStyle = ({foregroundColor, backgroundColor, fontFamily, fontSize, colorPaletteOverrides, blinkCursor, cursorShape}) => {
     term.getPrefs().set('background-color', backgroundColor);
     term.getPrefs().set('foreground-color', foregroundColor);
@@ -202,6 +285,7 @@ exports.setUserGesture = () => term.accessibilityReader_.hasUserGesture = true;
 hterm.openUrl = (url) => native.openLink(url);
 
 native.load();
+syncScrollMode();
 native.syncFocus();
 
 }

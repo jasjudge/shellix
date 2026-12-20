@@ -28,6 +28,9 @@ typedef struct tty *tty_t;
 @property (nonatomic) BOOL outputInProgress;
 // The most recent output, to show it again if the web view's content process is stopped. Only used on the main thread.
 @property (nonatomic) NSMutableData *history;
+// The terminal modes (like the alternate screen) that were set or reset in output that's no longer in history, as @[mode, @"h" or @"l"],
+// in order. Without them, a program that has been running for a long time would come back in the wrong mode.
+@property (nonatomic) NSMutableArray<NSArray<NSString *> *> *earlierModes;
 @property BOOL reloadingAfterTermination;
 
 @property DelayedUITask *refreshTask;
@@ -80,6 +83,7 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
         if (self = [super init]) {
             self.pendingData = [[NSMutableData alloc] initWithCapacity:BUF_SIZE];
             self.history = [NSMutableData new];
+            self.earlierModes = [NSMutableArray new];
             self.refreshTask = [[DelayedUITask alloc] initWithTarget:self action:@selector(refresh)];
             self.scrollToBottomTask = [[DelayedUITask alloc] initWithTarget:self action:@selector(scrollToBottom)];
             lock_init(&_dataLock);
@@ -136,7 +140,7 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
         if (self.reloadingAfterTermination) {
             // Show the most recent output again, before anything new
             self.reloadingAfterTermination = NO;
-            NSString *js = [NSString stringWithFormat:@"exports.replay(\"%@\")", [Terminal javaScriptString:self.history]];
+            NSString *js = [NSString stringWithFormat:@"exports.replay(\"%@\")", [Terminal javaScriptString:[self outputToReplay]]];
             [self.webView evaluateJavaScript:js completionHandler:^(id result, NSError *error) {
                 if (error != nil)
                     NSLog(@"error showing earlier output again: %@", error);
@@ -180,7 +184,36 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
     const char *bytes = self.history.bytes;
     while (start < self.history.length && bytes[start - 1] != '\n')
         start++;
+    [self rememberModesIn:[self.history subdataWithRange:NSMakeRange(0, start)]];
     [self.history replaceBytesInRange:NSMakeRange(0, start) withBytes:NULL length:0];
+}
+
+// Looks for ESC [ ? mode ; mode ... h (set) or l (reset)
+- (void)rememberModesIn:(NSData *)data {
+    static NSRegularExpression *regex;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        regex = [NSRegularExpression regularExpressionWithPattern:@"\\x1b\\[\\?([0-9;]+)([hl])" options:0 error:nil];
+    });
+    NSString *string = [[NSString alloc] initWithData:data encoding:NSISOLatin1StringEncoding];
+    [regex enumerateMatchesInString:string options:0 range:NSMakeRange(0, string.length) usingBlock:^(NSTextCheckingResult *match, NSMatchingFlags flags, BOOL *stop) {
+        NSString *action = [string substringWithRange:[match rangeAtIndex:2]];
+        for (NSString *mode in [[string substringWithRange:[match rangeAtIndex:1]] componentsSeparatedByString:@";"]) {
+            NSIndexSet *old = [self.earlierModes indexesOfObjectsPassingTest:^BOOL(NSArray<NSString *> *entry, NSUInteger i, BOOL *stop) {
+                return [entry[0] isEqualToString:mode];
+            }];
+            [self.earlierModes removeObjectsAtIndexes:old];
+            [self.earlierModes addObject:@[mode, action]];
+        }
+    }];
+}
+
+- (NSData *)outputToReplay {
+    NSMutableData *data = [NSMutableData new];
+    for (NSArray<NSString *> *entry in self.earlierModes)
+        [data appendData:[[NSString stringWithFormat:@"\x1b[?%@%@", entry[0], entry[1]] dataUsingEncoding:NSASCIIStringEncoding]];
+    [data appendData:self.history];
+    return data;
 }
 
 - (void)finishLoading {

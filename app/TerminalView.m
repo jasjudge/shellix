@@ -37,6 +37,12 @@ struct rowcol {
 @property ScrollbarView *scrollbarView;
 @property CGSize lastSize;
 @property CFTimeInterval lastResizeTime;
+// The program in the terminal handles scrolling itself. The scroll view then only measures how far to scroll.
+@property (nonatomic) BOOL programScrolls;
+@property CGFloat lastProgramOffset;
+// Where the terminal's own scrollback is, also while programScrolls is on
+@property CGFloat scrollbackHeight;
+@property CGFloat scrollbackTop;
 @property (nonatomic) BOOL terminalFocused;
 
 @property (nullable) NSString *markedText;
@@ -99,7 +105,9 @@ struct rowcol {
     }
 }
 
-static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight", @"newScrollTop", @"openLink"};
+static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight", @"newScrollTop", @"programScrolls", @"openLink"};
+// Tall enough that a swipe never reaches the end
+static const CGFloat PROGRAM_SCROLL_HEIGHT = 1000000;
 
 - (void)setTerminal:(Terminal *)terminal {
     if (_terminal) {
@@ -139,6 +147,7 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
 
     self.scrollbarView.contentView = webView;
     [self.scrollbarView addSubview:webView];
+    [webView evaluateJavaScript:@"exports.resendScrollMode()" completionHandler:nil];
 }
 
 - (void)uninstallTerminalView {
@@ -261,12 +270,16 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
             [self becomeFirstResponder];
         }
     } else if ([message.name isEqualToString:@"newScrollHeight"]) {
-        self.scrollbarView.contentSize = CGSizeMake(0, [message.body doubleValue]);
+        self.scrollbackHeight = [message.body doubleValue];
+        if (!self.programScrolls)
+            self.scrollbarView.contentSize = CGSizeMake(0, self.scrollbackHeight);
     } else if ([message.name isEqualToString:@"newScrollTop"]) {
-        CGFloat newOffset = [message.body doubleValue];
-        if (self.scrollbarView.contentOffset.y == newOffset)
+        CGFloat newOffset = self.scrollbackTop = [message.body doubleValue];
+        if (self.programScrolls || self.scrollbarView.contentOffset.y == newOffset)
             return;
         [self.scrollbarView setContentOffset:CGPointMake(0, newOffset) animated:NO];
+    } else if ([message.name isEqualToString:@"programScrolls"]) {
+        self.programScrolls = [message.body boolValue];
     } else if ([message.name isEqualToString:@"openLink"]) {
         [UIApplication openURL:message.body];
     }
@@ -284,7 +297,49 @@ static NSString *const HANDLERS[] = {@"syncFocus", @"focus", @"newScrollHeight",
     [self updateLastSize];
 }
 
+- (void)setProgramScrolls:(BOOL)programScrolls {
+    if (_programScrolls == programScrolls)
+        return;
+    _programScrolls = programScrolls;
+    UIScrollView *scrollView = self.scrollbarView;
+    scrollView.showsVerticalScrollIndicator = !programScrolls;
+    scrollView.scrollsToTop = !programScrolls;
+    if (programScrolls) {
+        scrollView.contentSize = CGSizeMake(0, PROGRAM_SCROLL_HEIGHT);
+        [self centerProgramScroll];
+    } else {
+        // Setting the offset also stops any scrolling that's still going on
+        [scrollView setContentOffset:CGPointMake(0, self.scrollbackTop) animated:NO];
+        scrollView.contentSize = CGSizeMake(0, self.scrollbackHeight);
+    }
+}
+
+- (void)centerProgramScroll {
+    if (!self.programScrolls)
+        return;
+    self.lastProgramOffset = PROGRAM_SCROLL_HEIGHT / 2;
+    [self.scrollbarView setContentOffset:CGPointMake(0, PROGRAM_SCROLL_HEIGHT / 2) animated:NO];
+}
+
+- (void)scrollViewDidEndDragging:(UIScrollView *)scrollView willDecelerate:(BOOL)decelerate {
+    if (!decelerate)
+        [self centerProgramScroll];
+}
+
+- (void)scrollViewDidEndDecelerating:(UIScrollView *)scrollView {
+    [self centerProgramScroll];
+}
+
 - (void)scrollViewDidScroll:(UIScrollView *)scrollView {
+    if (self.programScrolls) {
+        CGFloat distance = self.lastProgramOffset - scrollView.contentOffset.y;
+        self.lastProgramOffset = scrollView.contentOffset.y;
+        if (distance == 0 || !(scrollView.tracking || scrollView.dragging || scrollView.decelerating))
+            return;
+        CGPoint point = [scrollView.panGestureRecognizer locationInView:self.terminal.webView];
+        [self.terminal.webView evaluateJavaScript:[NSString stringWithFormat:@"exports.scrollProgram(%f, %f, %f)", distance, point.x, point.y] completionHandler:nil];
+        return;
+    }
     // This also happens when the size changes
     [self updateLastSize];
     BOOL resized = CACurrentMediaTime() - self.lastResizeTime < 0.5;
