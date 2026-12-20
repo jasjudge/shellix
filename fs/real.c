@@ -463,8 +463,24 @@ int realfs_rmdir(struct mount *mount, const char *path) {
     return 0;
 }
 
-int realfs_rename(struct mount *mount, const char *src, const char *dst) {
-    int err = renameat(mount->root_fd, fix_path(src), mount->root_fd, fix_path(dst));
+int realfs_rename(struct mount *mount, const char *src, const char *dst, int flags) {
+    int err;
+#if __APPLE__
+    unsigned real_flags = 0;
+    if (flags & RENAME_NOREPLACE_)
+        real_flags |= RENAME_EXCL;
+    if (flags & RENAME_EXCHANGE_)
+        real_flags |= RENAME_SWAP;
+    if (real_flags != 0) {
+        err = renameatx_np(mount->root_fd, fix_path(src), mount->root_fd, fix_path(dst), real_flags);
+        if (err < 0 && errno == ENOTSUP)
+            return _EINVAL; // what Linux says if a filesystem can't do it
+    } else
+#else
+    if (flags != 0)
+        return _EINVAL;
+#endif
+    err = renameat(mount->root_fd, fix_path(src), mount->root_fd, fix_path(dst));
     if (err < 0)
         return errno_map();
     return err;

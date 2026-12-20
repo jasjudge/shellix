@@ -214,6 +214,7 @@ struct tgroup {
     struct posix_timer posix_timers[TIMERS_MAX];
 
     struct rlimit_ limits[RLIMIT_NLIMITS_];
+    int oom_score_adj; // only there to be read back, iOS decides itself
 
     // From https://twitter.com/tblodt/status/957706819236904960
     // > there are two distinct ways for a p̶r̶o̶c̶e̶s̶s̶ thread group to exit:

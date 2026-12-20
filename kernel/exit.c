@@ -199,6 +199,21 @@ noreturn void do_exit(int status) {
         if (leader->zombie)
             goto skip_zombie_notify;
 
+        // When a session ends, the program in the foreground of its terminal learns about it
+        struct tty *tty = current->group->tty;
+        if (tty != NULL && current->group->sid == leader->pid) {
+            lock(&tty->lock);
+            struct pid *foreground = tty->session == leader->pid ? pid_get(tty->fg_group) : NULL;
+            unlock(&tty->lock);
+            struct tgroup *tgroup;
+            if (foreground != NULL) {
+                list_for_each_entry(&foreground->pgroup, tgroup, pgroup) {
+                    if (tgroup != current->group)
+                        send_signal(tgroup->leader, SIGHUP_, SIGINFO_NIL);
+                }
+            }
+        }
+
         // notify parent that we died
         struct task *parent = leader->parent;
         if (parent == NULL && current->pid != 1) {

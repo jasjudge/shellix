@@ -289,6 +289,7 @@ static fd_t netlink_stub_socket(dword_t type, dword_t protocol) {
     fd->socket.type = type & SOCKET_TYPE_MASK;
     fd->socket.protocol = protocol;
     fd->socket.netlink_peer_fd = sv[1];
+    fd->socket.unix_eof_fd = -1;
     fd->socket.netlink_groups = 0;
     fd->socket.netlink_owe_done = false;
     fd->socket.netlink_owe_seq = 0;
@@ -386,6 +387,9 @@ static fd_t sock_fd_create(int sock_fd, int domain, int type, int protocol) {
     fd->socket.type = type & SOCKET_TYPE_MASK;
     fd->socket.protocol = protocol;
     fd->socket.netlink_peer_fd = -1; // [STAGE-0 PROBE] only netlink sets this
+    fd->socket.unix_eof_fd = -1;
+    static _Atomic uint32_t last_inode = 0;
+    fd->stat.inode = ++last_inode; // /proc/net/tcp and /proc/pid/fd show it
     if (domain == AF_LOCAL_) {
         cond_init(&fd->socket.unix_got_peer);
         list_init(&fd->socket.unix_scm);
@@ -644,7 +648,11 @@ static int sockaddr_read_bind(addr_t sockaddr_addr, void *sockaddr, uint_t *sock
             }
 
             struct sockaddr_un *real_addr_un = sockaddr;
-            size_t path_len = sprintf(real_addr_un->sun_path, "%s%d.%u", sock_tmp_prefix, getpid(), socket_id);
+            // The temporary folder has a long name on iOS, and the number grows, so this has to be as short as possible
+            size_t max_len = sizeof(struct sockaddr_max_) - offsetof(struct sockaddr_un, sun_path);
+            size_t path_len = snprintf(real_addr_un->sun_path, max_len, "%s%d.%x", sock_tmp_prefix, getpid(), socket_id);
+            if (path_len >= max_len)
+                return _ENAMETOOLONG;
             // The call to real bind will fail if the backing socket already
             // exists from a previous run or something. We already checked that
             // the fake file doesn't exist in unix_socket_get, so try a simple
@@ -979,10 +987,22 @@ int_t sys_socketpair(dword_t domain, dword_t type, dword_t protocol, addr_t sock
     if (real_type < 0)
         return _EINVAL;
 
+    bool packets = domain == AF_LOCAL_ && (type & SOCKET_TYPE_MASK) == SOCK_SEQPACKET_;
+    if (packets)
+        real_type = SOCK_DGRAM;
+
     int sockets[2];
     int err = socketpair(real_domain, real_type, protocol, sockets);
     if (err < 0)
         return errno_map();
+    if (packets) {
+        // The host allows 2048 bytes in a message and 4096 in the queue
+        int send_size = 212992, recv_size = send_size * 2; // what Linux has for sending
+        for (int i = 0; i < 2; i++) {
+            setsockopt(sockets[i], SOL_SOCKET, SO_SNDBUF, &send_size, sizeof(send_size));
+            setsockopt(sockets[i], SOL_SOCKET, SO_RCVBUF, &recv_size, sizeof(recv_size));
+        }
+    }
 
     // [T-shellix-host-fd-double-close] Each host end is closed exactly once: by
     // sock_fd_create() when it fails, by sys_close() once it is installed,
@@ -1007,6 +1027,7 @@ int_t sys_socketpair(dword_t domain, dword_t type, dword_t protocol, addr_t sock
         lock(&peer_lock);
         sock1->socket.unix_peer = sock2;
         sock2->socket.unix_peer = sock1;
+        sock1->socket.unix_packets = sock2->socket.unix_packets = packets;
         unlock(&peer_lock);
     }
     if (sock1 != NULL)
@@ -1026,6 +1047,86 @@ close_fake_1:
 close_fake_0:
     sys_close(fake_sockets[0]);
     return err;
+}
+
+static bool sock_is_seqpacket(struct fd *sock) {
+    return sock->socket.domain == AF_LOCAL_ && sock->socket.unix_packets;
+}
+
+// An empty message makes recv() return 0, which also means that there's nothing
+// more to come. There's always one in the queue, so poll() works too.
+// Must hold peer_lock.
+static void seqpacket_queue_eof(struct fd *sock) {
+    int eof_fd = sock->socket.unix_eof_fd;
+    if (send(eof_fd, "", 0, MSG_DONTWAIT) >= 0 || errno != ENOBUFS)
+        return;
+    // The queue is full, so make room for this one
+    int size;
+    socklen_t size_len = sizeof(size);
+    if (getsockopt(sock->real_fd, SOL_SOCKET, SO_RCVBUF, &size, &size_len) < 0)
+        return;
+    size += 1024;
+    setsockopt(sock->real_fd, SOL_SOCKET, SO_RCVBUF, &size, sizeof(size));
+    send(eof_fd, "", 0, MSG_DONTWAIT);
+}
+
+// Tells the other end that nothing more is coming. Must hold peer_lock.
+static void seqpacket_send_eof(struct fd *sock) {
+    struct fd *peer = sock->socket.unix_peer;
+    if (peer == NULL || peer->socket.unix_eof_fd >= 0)
+        return;
+    peer->socket.unix_eof_fd = fcntl(sock->real_fd, F_DUPFD_CLOEXEC, 0);
+    if (peer->socket.unix_eof_fd >= 0)
+        seqpacket_queue_eof(peer);
+}
+
+// Call this after receiving something. If that was the empty message, the next
+// recv() has to get one too.
+static void sock_received(struct fd *sock) {
+    if (!sock_is_seqpacket(sock))
+        return;
+    lock(&peer_lock);
+    struct pollfd pollfd = {.fd = sock->real_fd, .events = POLLIN};
+    if (sock->socket.unix_eof_fd >= 0 && poll(&pollfd, 1, 0) == 0)
+        seqpacket_queue_eof(sock);
+    unlock(&peer_lock);
+}
+
+// Call this before sending something
+static int sock_check_send(struct fd *sock, int flags) {
+    if (!sock_is_seqpacket(sock))
+        return 0;
+    lock(&peer_lock);
+    bool closed = sock->socket.unix_shut_wr || (sock->socket.unix_eof_fd >= 0 && sock->socket.unix_peer == NULL);
+    unlock(&peer_lock);
+    if (!closed)
+        return 0;
+    if (flags & MSG_NOSIGNAL_)
+        return _EPIPE;
+    errno = EPIPE;
+    return errno_map(); // also sends SIGPIPE
+}
+
+// Call this after sending something failed, with errno still set. If the queue of
+// the other end is full, the host says ENOBUFS right away. Returns 0 after
+// waiting a bit, to try again, or an error.
+static int sock_send_failed(struct fd *sock, int flags) {
+    if (!sock_is_seqpacket(sock) || errno != ENOBUFS)
+        return errno_map();
+    if (sock->flags & O_NONBLOCK_ || flags & MSG_DONTWAIT_)
+        return _EAGAIN;
+    int err = sock_check_send(sock, flags);
+    if (err < 0)
+        return err;
+    if (current->sighand != NULL) {
+        lock(&current->sighand->lock);
+        bool pending = !!(current->pending & ~current->blocked);
+        unlock(&current->sighand->lock);
+        if (pending)
+            return _EINTR;
+    }
+    usleep(1000);
+    return 0;
 }
 
 int_t sys_sendto(fd_t sock_fd, addr_t buffer_addr, dword_t len, dword_t flags, addr_t sockaddr_addr, dword_t sockaddr_len) {
@@ -1055,11 +1156,17 @@ int_t sys_sendto(fd_t sock_fd, addr_t buffer_addr, dword_t len, dword_t flags, a
             goto error;
     }
 
-    ssize_t res = sendto(sock->real_fd, buffer, len, real_flags,
-            sockaddr_addr ? (void *) &sockaddr : NULL, sockaddr_len);
+    err = sock_check_send(sock, flags);
+    if (err < 0)
+        goto error;
+    ssize_t res;
+    while ((res = sendto(sock->real_fd, buffer, len, real_flags,
+            sockaddr_addr ? (void *) &sockaddr : NULL, sockaddr_len)) < 0) {
+        err = sock_send_failed(sock, flags);
+        if (err < 0)
+            goto error;
+    }
     free(buffer);
-    if (res < 0)
-        return errno_map();
     return res;
 
 error:
@@ -1243,6 +1350,8 @@ int_t sys_recvfrom(fd_t sock_fd, addr_t buffer_addr, dword_t len, dword_t flags,
         }
     }
 
+    sock_received(sock);
+
     if (user_write(buffer_addr, buffer, len)) {
         free(buffer);
         return _EFAULT;
@@ -1272,6 +1381,16 @@ int_t sys_shutdown(fd_t sock_fd, dword_t how) {
     struct fd *sock = sock_getfd(sock_fd);
     if (sock == NULL)
         return _EBADF;
+    if (sock_is_seqpacket(sock) && (how == SHUT_WR || how == SHUT_RDWR)) {
+        // Not on the host, because the empty message couldn't be sent then
+        lock(&peer_lock);
+        seqpacket_send_eof(sock);
+        sock->socket.unix_shut_wr = true;
+        unlock(&peer_lock);
+        if (how == SHUT_WR)
+            return 0;
+        how = SHUT_RD;
+    }
     int err = shutdown(sock->real_fd, how);
     if (err < 0)
         return errno_map();
@@ -1492,6 +1611,9 @@ int_t sys_sendmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
         return _EBADF;
     if (fd_is_netlink_stub(sock))
         return netlink_stub_sendmsg(sock, msghdr_addr);
+    err = sock_check_send(sock, flags);
+    if (err < 0)
+        return err;
 
     // Read the guest msghdr struct into our internal 32-bit representation
     struct msghdr msg;
@@ -1621,10 +1743,10 @@ int_t sys_sendmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
     if (real_flags < 0)
         goto out_free_scm;
 
-    err = sendmsg(sock->real_fd, &msg, real_flags);
-    if (err < 0) {
-        err = errno_map();
-        goto out_free_scm;
+    while ((err = sendmsg(sock->real_fd, &msg, real_flags)) < 0) {
+        err = sock_send_failed(sock, flags);
+        if (err < 0)
+            goto out_free_scm;
     }
     goto out_free_iov;
 
@@ -1748,6 +1870,8 @@ int_t sys_recvmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
         if (res < 0)
             err = errno_map();
     }
+    if (res >= 0)
+        sock_received(sock);
     // don't return err quite yet, there are outstanding mallocs
 
     // msg_iovec (changed)
@@ -1964,6 +2088,8 @@ static ssize_t sock_read(struct fd *fd, void *buf, size_t size) {
         printk("NETDIAG sock_read-eintr(pid=%d comm=%s fd=%d) count=%d err=%d\n",
                current->pid, current->comm, fd->real_fd, eintr_count, err);
     }
+    if (err >= 0)
+        sock_received(fd);
     sock_translate_err(fd, &err);
     return err;
 }
@@ -1974,12 +2100,19 @@ static ssize_t sock_write(struct fd *fd, const void *buf, size_t size) {
     // bytes into the socketpair where nobody reads them.
     if (fd_is_netlink_stub(fd))
         return netlink_stub_reply(fd, buf, size);
-    int err;
+    int err = sock_check_send(fd, 0);
+    if (err < 0)
+        return err;
     int eintr_count = 0;
     for (;;) {
         ssize_t res = write(fd->real_fd, buf, size);
         if (res >= 0) { err = (int)res; break; }
-        if (errno != EINTR) { err = errno_map(); break; }
+        if (errno != EINTR) {
+            err = sock_send_failed(fd, 0);
+            if (err < 0)
+                break;
+            continue;
+        }
         eintr_count++;
         if (current->sighand != NULL) {
             lock(&current->sighand->lock);
@@ -2008,6 +2141,10 @@ static int sock_close(struct fd *fd) {
     if (fd->socket.unix_name_abstract != NULL)
         unix_abstract_release(fd->socket.unix_name_abstract);
     lock(&peer_lock);
+    if (sock_is_seqpacket(fd))
+        seqpacket_send_eof(fd);
+    if (fd->socket.unix_eof_fd >= 0)
+        close(fd->socket.unix_eof_fd);
     struct fd *peer = fd->socket.unix_peer;
     if (peer != NULL)
         peer->socket.unix_peer = NULL;

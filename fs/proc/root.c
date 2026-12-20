@@ -3,8 +3,14 @@
 #include <string.h>
 #include <stdlib.h>
 #include <unistd.h>
+#if __APPLE__
+#include <sys/sysctl.h>
+#endif
 #include "kernel/calls.h"
 #include "kernel/mm.h"
+#include "kernel/random.h"
+#include "kernel/task.h"
+#include "fs/dev.h"
 #include "fs/proc.h"
 #include "platform/platform.h"
 
@@ -116,6 +122,17 @@ static int proc_show_loadavg(struct proc_entry *UNUSED(entry), struct proc_data 
     return 0;
 }
 
+// No process can have more files open than this
+static rlim_t_ rlimit_max_files(void) {
+    rlim_t_ max = 0;
+    lock(&pids_lock);
+    struct task *init = pid_get_task(1);
+    if (init != NULL && init->group != NULL)
+        max = init->group->limits[RLIMIT_NOFILE_].max;
+    unlock(&pids_lock);
+    return max;
+}
+
 static int proc_readlink_self(struct proc_entry *UNUSED(entry), char *buf) {
     sprintf(buf, "%d/", current->tgid);
     return 0;
@@ -138,8 +155,20 @@ static void proc_print_escaped(struct proc_data *buf, const char *str) {
     *(at_start) = false; \
 } while (0)
 
-static int proc_show_mounts(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+static void show_mount_flags(struct proc_data *buf, struct mount *mount) {
+    bool at_start = true;
+    proc_printf_comma(buf, &at_start, "%s", mount->flags & MS_READONLY_ ? "ro" : "rw");
+    if (mount->flags & MS_NOSUID_)
+        proc_printf_comma(buf, &at_start, "nosuid");
+    if (mount->flags & MS_NODEV_)
+        proc_printf_comma(buf, &at_start, "nodev");
+    if (mount->flags & MS_NOEXEC_)
+        proc_printf_comma(buf, &at_start, "noexec");
+}
+
+int proc_show_mounts(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
     struct mount *mount;
+    lock(&mounts_lock);
     list_for_each_entry(&mounts, mount, mounts) {
         const char *point = mount->point;
         if (point[0] == '\0')
@@ -149,20 +178,163 @@ static int proc_show_mounts(struct proc_entry *UNUSED(entry), struct proc_data *
         proc_printf(buf, " ");
         proc_print_escaped(buf, point);
         proc_printf(buf, " %s ", mount->fs->name);
-        bool at_start = true;
-        proc_printf_comma(buf, &at_start, "%s", mount->flags & MS_READONLY_ ? "ro" : "rw");
-        if (mount->flags & MS_NOSUID_)
-            proc_printf_comma(buf, &at_start, "nosuid");
-        if (mount->flags & MS_NODEV_)
-            proc_printf_comma(buf, &at_start, "nodev");
-        if (mount->flags & MS_NOEXEC_)
-            proc_printf_comma(buf, &at_start, "noexec");
+        show_mount_flags(buf, mount);
         if (strcmp(mount->info, "") != 0)
-            proc_printf_comma(buf, &at_start, "%s", mount->info);
+            proc_printf(buf, ",%s", mount->info);
         proc_printf(buf, " 0 0\n");
-    };
+    }
+    unlock(&mounts_lock);
     return 0;
 }
+
+int proc_show_mountinfo(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+    lock(&mounts_lock);
+    // The list goes from the longest mount point to the shortest one, so the root is number 1
+    int id = list_size(&mounts);
+    struct mount *mount;
+    list_for_each_entry(&mounts, mount, mounts) {
+        // The one this is mounted on
+        int parent_id = id - 1;
+        struct mount *parent = mount;
+        while (parent_id > 0) {
+            parent = list_entry(parent->mounts.next, struct mount, mounts);
+            size_t n = strlen(parent->point);
+            if (strncmp(mount->point, parent->point, n) == 0 && (mount->point[n] == '/' || mount->point[n] == '\0'))
+                break;
+            parent_id--;
+        }
+
+        struct mount *real = mount->bind_target != NULL ? mount->bind_target : mount;
+        dev_t_ dev = real->dev;
+        struct stat root_stat;
+        if (dev == 0 && real->root_fd >= 0 && fstat(real->root_fd, &root_stat) == 0)
+            dev = dev_fake_from_real(root_stat.st_dev);
+        proc_printf(buf, "%d %d %d:%d ", id, parent_id, dev_major(dev), dev_minor(dev));
+        proc_print_escaped(buf, mount->bind_root != NULL && mount->bind_root[0] != '\0' ? mount->bind_root : "/");
+        proc_printf(buf, " ");
+        proc_print_escaped(buf, mount->point[0] != '\0' ? mount->point : "/");
+        proc_printf(buf, " ");
+        show_mount_flags(buf, mount);
+        proc_printf(buf, " - %s ", mount->fs->name);
+        proc_print_escaped(buf, mount->shown_source != NULL ? mount->shown_source : mount->source);
+        proc_printf(buf, " %s%s%s\n", mount->flags & MS_READONLY_ ? "ro" : "rw", mount->info[0] != '\0' ? "," : "", mount->info);
+        id--;
+    }
+    unlock(&mounts_lock);
+    return 0;
+}
+
+static int proc_show_filesystems(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+    // None of them are for a disk
+    for (unsigned i = 0; fs_by_index(i) != NULL; i++)
+        proc_printf(buf, "nodev\t%s\n", fs_by_index(i)->name);
+    return 0;
+}
+
+// /proc/sys: only for reading
+
+#define SYS_TEXT(name, ...) \
+    static int proc_sys_##name(struct proc_entry *UNUSED(entry), struct proc_data *buf) { \
+        proc_printf(buf, __VA_ARGS__); \
+        return 0; \
+    }
+#define SYS_UNAME(name) \
+    static int proc_sys_##name(struct proc_entry *UNUSED(entry), struct proc_data *buf) { \
+        struct uname uts; \
+        do_uname(&uts); \
+        proc_printf(buf, "%s\n", uts.name); \
+        return 0; \
+    }
+SYS_UNAME(system)
+SYS_UNAME(release)
+SYS_UNAME(version)
+SYS_UNAME(hostname)
+SYS_UNAME(domain)
+SYS_TEXT(pid_max, "%d\n", MAX_PID)
+SYS_TEXT(ngroups_max, "%d\n", MAX_GROUPS)
+SYS_TEXT(cap_last_cap, "40\n")
+SYS_TEXT(overcommit_memory, "0\n")
+SYS_TEXT(file_max, "%llu\n", (unsigned long long) rlimit_max_files())
+SYS_TEXT(max_queued_events, "16384\n")
+SYS_TEXT(max_user_instances, "128\n")
+SYS_TEXT(max_user_watches, "65536\n")
+
+static int proc_sys_somaxconn(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+    int max = 128;
+#if __APPLE__
+    size_t size = sizeof(max);
+    sysctlbyname("kern.ipc.somaxconn", &max, &size, NULL, 0);
+#endif
+    proc_printf(buf, "%d\n", max);
+    return 0;
+}
+
+static void show_uuid(struct proc_data *buf, uint8_t *id) {
+    id[6] = (id[6] & 0xf) | 0x40; // version 4, random
+    id[8] = (id[8] & 0x3f) | 0x80;
+    for (int i = 0; i < 16; i++)
+        proc_printf(buf, "%s%02x", i == 4 || i == 6 || i == 8 || i == 10 ? "-" : "", id[i]);
+    proc_printf(buf, "\n");
+}
+static int proc_sys_uuid(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+    uint8_t id[16];
+    get_random((char *) id, sizeof(id));
+    show_uuid(buf, id);
+    return 0;
+}
+static int proc_sys_boot_id(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+    static uint8_t boot_id[16];
+    static bool have_id = false;
+    static lock_t boot_id_lock = LOCK_INITIALIZER;
+    lock(&boot_id_lock);
+    if (!have_id)
+        get_random((char *) boot_id, sizeof(boot_id));
+    have_id = true;
+    show_uuid(buf, boot_id);
+    unlock(&boot_id_lock);
+    return 0;
+}
+
+static struct proc_children proc_sys_inotify_children = PROC_CHILDREN({
+    {"max_queued_events", .show = proc_sys_max_queued_events},
+    {"max_user_instances", .show = proc_sys_max_user_instances},
+    {"max_user_watches", .show = proc_sys_max_user_watches},
+});
+static struct proc_children proc_sys_fs_children = PROC_CHILDREN({
+    {"file-max", .show = proc_sys_file_max},
+    {"inotify", S_IFDIR, .children = &proc_sys_inotify_children},
+    {"nr_open", .show = proc_sys_file_max},
+});
+static struct proc_children proc_sys_random_children = PROC_CHILDREN({
+    {"boot_id", .show = proc_sys_boot_id},
+    {"uuid", .show = proc_sys_uuid},
+});
+static struct proc_children proc_sys_kernel_children = PROC_CHILDREN({
+    {"cap_last_cap", .show = proc_sys_cap_last_cap},
+    {"domainname", .show = proc_sys_domain},
+    {"hostname", .show = proc_sys_hostname},
+    {"ngroups_max", .show = proc_sys_ngroups_max},
+    {"osrelease", .show = proc_sys_release},
+    {"ostype", .show = proc_sys_system},
+    {"pid_max", .show = proc_sys_pid_max},
+    {"random", S_IFDIR, .children = &proc_sys_random_children},
+    {"version", .show = proc_sys_version},
+});
+static struct proc_children proc_sys_net_core_children = PROC_CHILDREN({
+    {"somaxconn", .show = proc_sys_somaxconn},
+});
+static struct proc_children proc_sys_net_children = PROC_CHILDREN({
+    {"core", S_IFDIR, .children = &proc_sys_net_core_children},
+});
+static struct proc_children proc_sys_vm_children = PROC_CHILDREN({
+    {"overcommit_memory", .show = proc_sys_overcommit_memory},
+});
+static struct proc_children proc_sys_children = PROC_CHILDREN({
+    {"fs", S_IFDIR, .children = &proc_sys_fs_children},
+    {"kernel", S_IFDIR, .children = &proc_sys_kernel_children},
+    {"net", S_IFDIR, .children = &proc_sys_net_children},
+    {"vm", S_IFDIR, .children = &proc_sys_vm_children},
+});
 
 // Forward declaration for /proc/net
 extern struct proc_children proc_net_children;
@@ -170,6 +342,7 @@ extern struct proc_children proc_net_children;
 // in alphabetical order
 struct proc_dir_entry proc_root_entries[] = {
     {"cpuinfo", .show = proc_show_cpuinfo},
+    {"filesystems", .show = proc_show_filesystems},
     {"ish", S_IFDIR, .children = &proc_shellix_children},
     {"loadavg", .show = proc_show_loadavg},
     {"meminfo", .show = proc_show_meminfo},
@@ -177,6 +350,7 @@ struct proc_dir_entry proc_root_entries[] = {
     {"net", S_IFDIR, .children = &proc_net_children},
     {"self", S_IFLNK, .readlink = proc_readlink_self},
     {"stat", .show = proc_show_stat},
+    {"sys", S_IFDIR, .children = &proc_sys_children},
     {"uptime", .show = proc_show_uptime},
     {"version", .show = proc_show_version},
 };

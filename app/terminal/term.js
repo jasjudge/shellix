@@ -69,6 +69,8 @@ exports.write = (data) => {
     if (primaryScrollback !== null && term.scrollbackRows_.length > 200)
         realClearScrollback.call(term); // can't be reached, so don't let it grow
     syncScrollMode();
+    if (scrollTimer !== null)
+        sendScroll();
 };
 // Show earlier output again after the page was reloaded. The terminal's automatic answers to questions in it (like
 // where the cursor is) were already sent the first time, so they're not sent again.
@@ -223,7 +225,7 @@ function syncScrollMode() {
     if (mode === lastScrollMode || !webkit.messageHandlers.programScrolls)
         return;
     lastScrollMode = mode;
-    unsentScroll = 0;
+    unsentScroll = waitingLines = 0;
     native.programScrolls(mode);
 }
 exports.resendScrollMode = () => {
@@ -232,37 +234,58 @@ exports.resendScrollMode = () => {
 };
 // Scroll up by this many pixels (or down, if it's negative), at this position. Programs get mouse wheel events if they
 // asked for them, and arrow keys otherwise, like in other terminals.
+//
+// A swipe asks for more lines than some programs can draw. So only one is sent at a time, and the next one when the
+// program has drawn something, or after a moment if it doesn't. The rest wait, but not many of them, so scrolling ends
+// soon after the swipe does.
+const MAX_WAITING_LINES = 10;
 let unsentScroll = 0;
+let waitingLines = 0;
+let scrollPosition = null;
+let scrollTimer = null;
 exports.scrollProgram = (distance, x, y) => {
-    const {width, height} = term.scrollPort_.characterSize;
     unsentScroll += distance;
+    const height = term.scrollPort_.characterSize.height;
     const lines = Math.trunc(unsentScroll / height);
     if (lines == 0)
         return;
     unsentScroll -= lines * height;
-    const count = Math.min(Math.abs(lines), term.screenSize.height);
+    if (lines > 0 != waitingLines > 0)
+        waitingLines = 0;
+    waitingLines = lib.f.clamp(waitingLines + lines, -MAX_WAITING_LINES, MAX_WAITING_LINES);
+    scrollPosition = {x, y};
+    if (scrollTimer === null)
+        sendScroll();
+};
+function sendScroll() {
+    clearTimeout(scrollTimer);
+    scrollTimer = null;
+    if (waitingLines == 0)
+        return;
+    const up = waitingLines > 0;
+    waitingLines -= up ? 1 : -1;
+    scrollTimer = setTimeout(sendScroll, 100);
     if (!reportsWheel()) {
         const start = term.keyboard.applicationCursor ? '\x1bO' : '\x1b[';
-        native.sendInput((start + (lines > 0 ? 'A' : 'B')).repeat(count));
+        native.sendInput(start + (up ? 'A' : 'B'));
         return;
     }
+    const {width, height} = term.scrollPort_.characterSize;
     const padding = term.scrollPort_.screenPaddingSize;
     const cell = (position, size, max) => lib.f.clamp(Math.floor((position - padding) / size) + 1, 1, max);
-    const event = {
-        type: 'wheel',
-        deltaY: -lines,
-        terminalRow: cell(y - term.scrollPort_.visibleRowTopMargin, height, term.screenSize.height),
-        terminalColumn: cell(x, width, term.screenSize.width),
-        preventDefault: () => {},
-    };
     collectedInput = '';
-    for (let i = 0; i < count; i++)
-        term.vt.onTerminalMouse_(event);
+    term.vt.onTerminalMouse_({
+        type: 'wheel',
+        deltaY: up ? -1 : 1,
+        terminalRow: cell(scrollPosition.y - term.scrollPort_.visibleRowTopMargin, height, term.screenSize.height),
+        terminalColumn: cell(scrollPosition.x, width, term.screenSize.width),
+        preventDefault: () => {},
+    });
     const input = collectedInput;
     collectedInput = null;
     if (input != '')
         native.sendInput(input);
-};
+}
 
 exports.updateStyle = ({foregroundColor, backgroundColor, fontFamily, fontSize, colorPaletteOverrides, blinkCursor, cursorShape}) => {
     term.getPrefs().set('background-color', backgroundColor);

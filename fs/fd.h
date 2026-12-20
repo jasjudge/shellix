@@ -75,6 +75,13 @@ struct fd {
             uint8_t unix_name_len;
             char unix_name[108];
             struct fd *unix_peer; // locked by peer_lock, for simplicity
+            // SOCK_SEQPACKET from socketpair() is a datagram socket on the
+            // host, where the other end never learns that this one was closed
+            // or shut down. These are locked by peer_lock too. See
+            // seqpacket_send_eof.
+            bool unix_packets; // immutable, true for those
+            int unix_eof_fd; // host fd of the other end, or -1 if it can still send
+            bool unix_shut_wr;
             // AF_NETLINK stub: the write end of the backing socketpair
             // (-1 for every non-netlink socket), the groups bind() asked
             // for, and whether a dump whose replies did not all fit the

@@ -200,7 +200,7 @@ static void shellix_install_anon_cap(void) {
     exit_hook = ios_handle_exit;
     die_handler = ios_handle_die;
 #if !TARGET_OS_SIMULATOR
-    NSString *sockTmp = [NSTemporaryDirectory() stringByAppendingString:@"shellixsock"];
+    NSString *sockTmp = [NSTemporaryDirectory() stringByAppendingString:@"s"];
     sock_tmp_prefix = strdup(sockTmp.UTF8String);
 #endif
     

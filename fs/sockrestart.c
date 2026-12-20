@@ -6,7 +6,6 @@
 #include "fs/sock.h"
 #include "kernel/task.h"
 #include "util/list.h"
-extern const struct fd_ops socket_fdops;
 
 static lock_t sockrestart_lock = LOCK_INITIALIZER;
 static struct list listen_fds = LIST_INITIALIZER(listen_fds);

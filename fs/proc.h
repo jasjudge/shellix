@@ -65,6 +65,9 @@ extern struct proc_dir_entry proc_root;
 extern struct proc_dir_entry proc_pid;
 extern struct proc_children proc_shellix_children;
 
+int proc_show_mounts(struct proc_entry *entry, struct proc_data *buf);
+int proc_show_mountinfo(struct proc_entry *entry, struct proc_data *buf);
+
 mode_t_ proc_entry_mode(struct proc_entry *entry);
 void proc_entry_getname(struct proc_entry *entry, char *buf);
 int proc_entry_stat(struct proc_entry *entry, struct statbuf *stat);

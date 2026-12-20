@@ -9,6 +9,8 @@
 #include "misc.h"
 #include "debug.h"
 
+extern const struct fd_ops socket_fdops;
+
 int_t sys_socketcall(dword_t call_num, addr_t args_addr);
 
 int_t sys_socket(dword_t domain, dword_t type, dword_t protocol);
@@ -148,9 +150,9 @@ static inline int sock_type_to_real(int type, int protocol) {
             }
             return SOCK_DGRAM;
         case SOCK_SEQPACKET_:
-            // macOS doesn't support SOCK_SEQPACKET; for AF_UNIX,
-            // SOCK_STREAM is functionally equivalent (reliable, ordered,
-            // bidirectional). Rust std uses SOCK_SEQPACKET for spawn pipes.
+            // macOS doesn't support SOCK_SEQPACKET. SOCK_STREAM is the
+            // closest for AF_UNIX (reliable, ordered, bidirectional), but
+            // doesn't keep messages apart. socketpair() does better.
             if (protocol != 0)
                 return -1;
             return SOCK_STREAM;
@@ -163,6 +165,7 @@ static inline int sock_type_to_real(int type, int protocol) {
 #define MSG_CTRUNC_  0x8
 #define MSG_TRUNC_  0x20
 #define MSG_DONTWAIT_ 0x40
+#define MSG_NOSIGNAL_ 0x4000
 #define MSG_EOR_    0x80
 #define MSG_WAITALL_ 0x100
 #define MSG_CMSG_CLOEXEC_ 0x40000000

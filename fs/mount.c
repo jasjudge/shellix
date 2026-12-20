@@ -25,6 +25,10 @@ void fs_register(const struct fs_ops *fs) {
     assert(!"reached filesystem limit");
 }
 
+const struct fs_ops *fs_by_index(unsigned i) {
+    return i < MAX_FILESYSTEMS ? filesystems[i] : NULL;
+}
+
 // === MOUNT CACHE: Thread-local cache for mount lookups ===
 // Most file operations use the same mount point (e.g., realfs at "/")
 // Caching the last lookup can save repeated list traversals

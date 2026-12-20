@@ -196,6 +196,19 @@ static int tty_device_open(int major, int minor, struct fd *fd) {
     return tty_open(tty, fd);
 }
 
+// Tells a session that its terminal is gone. This is its own thread because it needs pids_lock, and whoever closes a file
+// can have the lock of a file table, which is taken after pids_lock in other places.
+static void *tty_signal_session(void *arg) {
+    lock(&pids_lock);
+    struct task *leader = pid_get_task((pid_t_) (intptr_t) arg);
+    if (leader != NULL) {
+        send_signal(leader, SIGHUP_, SIGINFO_NIL);
+        send_signal(leader, SIGCONT_, SIGINFO_NIL);
+    }
+    unlock(&pids_lock);
+    return NULL;
+}
+
 static int tty_close(struct fd *fd) {
     if (fd->tty != NULL) {
         struct tty *tty = fd->tty;
@@ -203,10 +216,20 @@ static int tty_close(struct fd *fd) {
         list_remove_safe(&fd->tty_other_fds);
         unlock(&tty->fds_lock);
         lock(&ttys_lock);
+        pid_t_ session = 0;
+        if (tty->driver == &pty_master && tty->refcount == 1) {
+            struct tty *slave = tty->pty.other;
+            lock(&slave->lock);
+            session = slave->session;
+            unlock(&slave->lock);
+        }
         if (tty->driver->ops->close)
             tty->driver->ops->close(tty);
         tty_release(tty);
         unlock(&ttys_lock);
+        pthread_t thread;
+        if (session != 0 && pthread_create(&thread, NULL, tty_signal_session, (void *) (intptr_t) session) == 0)
+            pthread_detach(thread);
     }
     return 0;
 }
@@ -437,6 +460,12 @@ static int tty_signal_if_background(struct tty *tty, pid_t_ current_pgid, int si
         return _EINTR;
 }
 
+// What reading returns when the other side is gone: an error for the program that controls the terminal, and the end of
+// the file for programs that run in it
+static int tty_hangup_result(struct tty *tty) {
+    return tty->driver == &pty_master ? _EIO : 0;
+}
+
 static ssize_t tty_read(struct fd *fd, void *buf, size_t bufsize) {
     // important because otherwise we'll block
     if (bufsize == 0)
@@ -450,6 +479,7 @@ static ssize_t tty_read(struct fd *fd, void *buf, size_t bufsize) {
     bool has_output = tty->driver == &pty_master && tty->bufsize > 0;
     if (!has_output && (tty->hung_up || pty_is_half_closed_master(tty))) {
         unlock(&pids_lock);
+        err = tty_hangup_result(tty);
         goto error;
     }
 
@@ -480,6 +510,9 @@ static ssize_t tty_read(struct fd *fd, void *buf, size_t bufsize) {
     if (tty->termios.lflags & ICANON_) {
         size_t canon_size;
         while ((canon_size = tty_canon_size(tty)) == (size_t) -1) {
+            err = tty_hangup_result(tty);
+            if (tty->hung_up)
+                goto error;
             err = _EIO;
             if (pty_is_half_closed_master(tty))
                 goto error;
@@ -509,6 +542,12 @@ static ssize_t tty_read(struct fd *fd, void *buf, size_t bufsize) {
             timeout_ptr = NULL;
 
         while (tty->bufsize < min) {
+            if (tty->hung_up) {
+                if (tty->bufsize > 0)
+                    break;
+                err = tty_hangup_result(tty);
+                goto error;
+            }
             err = _EIO;
             if (pty_is_half_closed_master(tty))
                 goto error;
@@ -643,7 +682,7 @@ static int tiocsctty(struct tty *tty, int force) {
             // steal it
             struct pid *pid = pid_get(tty->session);
             struct tgroup *tgroup;
-            list_for_each_entry(&pid->session, tgroup, session) {
+            if (pid != NULL) list_for_each_entry(&pid->session, tgroup, session) {
                 lock(&tgroup->lock);
                 if (tgroup->tty == tty) {
                     tgroup->tty = NULL;

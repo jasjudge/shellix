@@ -147,8 +147,10 @@ static struct fd *openat_path(struct fd *at, const char *path_raw, int flags, in
     // host open(): path_normalize resolves the final component itself, so by
     // the time the fs open() runs the symlink is already gone. Leaving it
     // unresolved makes the S_ISLNK check below return ELOOP, as Linux does.
+    // O_CREAT|O_EXCL has to fail if there's a symlink, wherever it points.
+    bool exclusive = (flags & (O_CREAT_ | O_EXCL_)) == (O_CREAT_ | O_EXCL_);
     int err = path_normalize(at, path_raw, path,
-            (flags & O_NOFOLLOW_ ? N_SYMLINK_NOFOLLOW : N_SYMLINK_FOLLOW) |
+            (flags & O_NOFOLLOW_ || exclusive ? N_SYMLINK_NOFOLLOW : N_SYMLINK_FOLLOW) |
             (flags & O_CREAT_ ? N_PARENT_DIR_WRITE : 0));
     if (err < 0)
         return ERR_PTR(err);
@@ -218,7 +220,7 @@ static struct fd *openat_path(struct fd *at, const char *path_raw, int flags, in
         goto error;
 
     err = _EEXIST;
-    if (readonly && (flags & (O_CREAT_ | O_EXCL_)) == (O_CREAT_ | O_EXCL_))
+    if (readonly && exclusive)
         goto error;
     // Devices, pipes and sockets can still be written to
     err = _EROFS;
@@ -246,7 +248,7 @@ static struct fd *openat_path(struct fd *at, const char *path_raw, int flags, in
     if (S_ISSOCK(fd->type))
         goto error;
     err = _EISDIR;
-    if (S_ISDIR(fd->type) && flags & (O_RDWR_ | O_WRONLY_))
+    if (S_ISDIR(fd->type) && flags & (O_RDWR_ | O_WRONLY_ | O_CREAT_))
         goto error;
     err = _ENOTDIR;
     if (!S_ISDIR(fd->type) && flags & O_DIRECTORY_)
@@ -346,7 +348,9 @@ int generic_unlinkat(struct fd *at, const char *path_raw) {
     return err;
 }
 
-int generic_renameat(struct fd *src_at, const char *src_raw, struct fd *dst_at, const char *dst_raw) {
+int generic_renameat(struct fd *src_at, const char *src_raw, struct fd *dst_at, const char *dst_raw, int flags) {
+    if (flags & ~(RENAME_NOREPLACE_ | RENAME_EXCHANGE_) || flags == (RENAME_NOREPLACE_ | RENAME_EXCHANGE_))
+        return _EINVAL;
     char src[MAX_PATH];
     /* Rename removes the src from its parent directory, so we also need
      * write permission on src's parent — not just dst's. */
@@ -357,7 +361,7 @@ int generic_renameat(struct fd *src_at, const char *src_raw, struct fd *dst_at, 
     err = path_normalize(dst_at, dst_raw, dst, N_SYMLINK_NOFOLLOW | N_PARENT_DIR_WRITE);
     if (err < 0)
         return err;
-    if (contains_mount_point(src))
+    if (contains_mount_point(src) || (flags & RENAME_EXCHANGE_ && contains_mount_point(dst)))
         return _EBUSY;
     struct mount *mount = find_mount_for_change(src, &err);
     if (mount == NULL)
@@ -372,7 +376,7 @@ int generic_renameat(struct fd *src_at, const char *src_raw, struct fd *dst_at, 
     else if (mount->fs->rename == NULL)
         err = _EPERM;
     else
-        err = mount->fs->rename(mount, src, dst);
+        err = mount->fs->rename(mount, src, dst, flags);
     path_cache_invalidate();
     mount_release(mount);
     mount_release(dst_mount);

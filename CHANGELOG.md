@@ -6,6 +6,14 @@ Changes made in this fork by [jasjudge](https://github.com/jasjudge), compared t
 
 - Scrolling works in programs that use the whole screen, like `vim`, `tmux` and `htop`. Swiping only moved over lines that Shellix had kept from the program's screen, which were old and new text mixed together. Now the program gets mouse wheel events if it asked for them, and arrow keys otherwise, like in other terminals. What was in the terminal before the program started is kept apart and comes back when it ends. When iOS stopped the terminal's display in the background, a program that had been running for a long time could come back in the wrong mode, which is fixed too.
 - Connecting to a unix socket returns right away, like on Linux. It waited until the other side accepted the connection, and nothing could stop it, not even `kill -9`. Programs that connect to themselves froze, and so did ones that connect a datagram socket.
+- Shellix doesn't crash anymore when a background program ends after the shell that started it, for example one started with `&` before leaving the shell. Programs get `SIGHUP` when their terminal is closed, or when the shell ends while they're in the foreground.
+- Shellix doesn't crash anymore after programs have used about 1000 unix sockets. The name of the real socket didn't fit in its buffer.
+- Swiping in programs that use the whole screen doesn't lag behind anymore. One line is sent at a time, and the next one when the program has drawn it.
+- `getrusage` fills in all its numbers, at the right size.
+- Many more files in `/proc`: `status`, `environ`, `limits`, `mounts`, `mountinfo`, `comm`, `fdinfo`, `root`, `cgroup` and `oom_score_adj` for each process, `/proc/filesystems`, `/proc/sys` (system name, host name, limits, random ids) and `/proc/net/tcp`, `tcp6`, `udp`, `udp6` and `unix`, so `netstat` shows the connections of programs in Shellix.
+- `SOCK_SEQPACKET` sockets from `socketpair` keep messages apart. Two messages sent quickly arrived as one, so a program could wait forever for the second.
+- Creating a file with `O_EXCL` fails if there's a symlink with that name, instead of creating the file it points to. `renameat2` can rename without replacing (`RENAME_NOREPLACE`) and swap two files (`RENAME_EXCHANGE`).
+- Programs notice when the other side of a terminal is closed: reading gives an error on the controlling side, and the end of the file in the terminal, also if the program was already waiting.
 - Folders that look empty can always be deleted. Renaming a file to another name of the same file, or using a name that's slightly too long, left a file behind that wasn't listed. Both work like on Linux now, and deleting a folder also removes files that were left behind before.
 - Locks on parts of files (`fcntl` with `F_SETLK`) lock the right part. They were read in the layout of 32-bit systems, so a lock on one byte could cover everything before it, and programs like SQLite could say that a database is locked when it wasn't. `F_SETLKW` waits for the lock now instead of failing right away, and `F_OFD_SETLK`, `F_OFD_SETLKW` and `F_OFD_GETLK` work.
 - `time` and other ways to see how much CPU time a program used give the right times. A new program started with the time of its parent's finished threads, so `time sleep 1` could say 17 seconds.
@@ -337,6 +345,7 @@ Changes made in this fork by [jasjudge](https://github.com/jasjudge), compared t
 - `fs/real.h`
 - `fs/sock.c`
 - `fs/sock.h`
+- `fs/sockrestart.c`
 - `fs/stat.c`
 - `fs/stat.h`
 - `fs/tmp.c`
@@ -362,6 +371,7 @@ Changes made in this fork by [jasjudge](https://github.com/jasjudge), compared t
 - `kernel/futex.c`
 - `kernel/futex.h`
 - `kernel/getset.c`
+- `kernel/group.c`
 - `kernel/init.c`
 - `kernel/ipc.c`
 - `kernel/log.c`

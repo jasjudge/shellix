@@ -177,7 +177,7 @@ __attribute__((weak)) void minis_diag_note_thread_port_released(void) {}
 
 struct rusage_ rusage_get_current() {
     // only the time fields are currently implemented
-    struct rusage_ rusage;
+    struct rusage_ rusage = {};
 #if __linux__
     struct rusage usage;
     int err = getrusage(RUSAGE_THREAD, &usage);

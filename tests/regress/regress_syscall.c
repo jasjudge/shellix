@@ -15,7 +15,16 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <stdlib.h>
+#include <sys/syscall.h>
+#include <sys/utsname.h>
+#include <termios.h>
+#include <sys/uio.h>
+#include <sys/ioctl.h>
 #include <pthread.h>
+#include <sys/prctl.h>
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
@@ -765,6 +774,38 @@ static void test_file_locks(const char *file) {
 }
 
 // ---------------------------------------------------------------------------
+// The name of the real socket behind a unix socket has a number that grows. On
+// iOS it didn't fit anymore after about 1000 sockets, and Shellix crashed.
+// ---------------------------------------------------------------------------
+static void test_many_unix_sockets(void) {
+    section("many unix sockets");
+    struct sockaddr_un addr = {.sun_family = AF_UNIX, .sun_path = "/tmp/regress_many.sock"};
+    int made = 0;
+    for (int i = 0; i < 1200; i++) {
+        unlink(addr.sun_path);
+        int server = socket(AF_UNIX, SOCK_STREAM, 0), client = socket(AF_UNIX, SOCK_STREAM, 0);
+        if (bind(server, (void *) &addr, sizeof(addr)) == 0 && listen(server, 1) == 0 &&
+                connect(client, (void *) &addr, sizeof(addr)) == 0)
+            made++;
+        close(client);
+        close(server);
+    }
+    unlink(addr.sun_path);
+    check(made == 1200, "connecting to 1200 sockets, one after another");
+}
+
+// ---------------------------------------------------------------------------
+// struct rusage had the layout of 32-bit systems, and most of it was never set
+// ---------------------------------------------------------------------------
+static void test_rusage(void) {
+    section("getrusage()");
+    struct rusage usage;
+    memset(&usage, 0xff, sizeof(usage));
+    check(getrusage(RUSAGE_SELF, &usage) == 0 && usage.ru_minflt >= 0 && usage.ru_minflt < 100000000 &&
+            usage.ru_nsignals == 0 && usage.ru_nivcsw >= 0, "all the numbers are set");
+}
+
+// ---------------------------------------------------------------------------
 // Some files stayed on the disk without being listed, so their directory looked
 // empty but couldn't be deleted.
 // ---------------------------------------------------------------------------
@@ -797,6 +838,324 @@ static void test_hidden_files(const char *dir) {
     check(rmdir(sub) < 0 && errno == ENOTEMPTY, "rmdir(directory with a file) -> ENOTEMPTY");
     check(access(name, F_OK) == 0, "and the file is still there");
     check(unlink(name) == 0 && rmdir(sub) == 0, "rmdir after deleting it");
+}
+
+// ---------------------------------------------------------------------------
+// The other end of a SOCK_SEQPACKET socket never learned that it was closed
+// ---------------------------------------------------------------------------
+static void test_seqpacket_close(void) {
+    section("closing a SOCK_SEQPACKET socket");
+    for (int how = 0; how < 3; how++) {
+        int s[2];
+        char buf[16];
+        check(socketpair(AF_UNIX, SOCK_SEQPACKET, 0, s) == 0, how == 0 ? "close" : how == 1 ? "shutdown(SHUT_WR)" : "close with a full queue");
+        struct pollfd p = {.fd = s[1], .events = POLLIN};
+        int sent = 0;
+        if (how == 2) {
+            while (send(s[0], "full", 4, MSG_DONTWAIT) == 4)
+                sent++;
+        } else {
+            sent = send(s[0], "one", 3, 0) == 3;
+        }
+        if (how == 1)
+            shutdown(s[0], SHUT_WR);
+        else
+            close(s[0]);
+        int got = 0;
+        for (int i = 0; i < sent; i++)
+            got += recv(s[1], buf, sizeof(buf), MSG_DONTWAIT) > 0;
+        check(got == sent, "everything sent before arrives");
+        check(poll(&p, 1, 1000) == 1, "poll says it's readable");
+        struct iovec iov = {buf, sizeof(buf)};
+        struct msghdr msg = {.msg_iov = &iov, .msg_iovlen = 1};
+        check(recv(s[1], buf, sizeof(buf), MSG_DONTWAIT) == 0, "recv returns 0");
+        check(recvmsg(s[1], &msg, MSG_DONTWAIT) == 0, "recvmsg too");
+        check(poll(&p, 1, 1000) == 1 && read(s[1], buf, sizeof(buf)) == 0, "and read, again and again");
+        errno = 0;
+        if (how == 1) {
+            check(send(s[0], "x", 1, MSG_NOSIGNAL) < 0 && errno == EPIPE, "can't send after shutdown");
+            check(send(s[1], "back", 4, 0) == 4 && recv(s[0], buf, sizeof(buf), MSG_DONTWAIT) == 4, "the other direction still works");
+            close(s[0]);
+        } else {
+            check(send(s[1], "x", 1, MSG_NOSIGNAL) < 0 && errno == EPIPE, "send -> EPIPE");
+        }
+        close(s[1]);
+    }
+    int s[2];
+    char c;
+    static char big[60000], got[60000];
+    socketpair(AF_UNIX, SOCK_SEQPACKET, 0, s);
+    memset(big, 'b', sizeof(big));
+    check(send(s[0], "one", 3, 0) == 3 && write(s[0], "three", 5) == 5 && send(s[0], big, sizeof(big), 0) == sizeof(big), "send 3 messages");
+    check(recv(s[1], got, sizeof(got), 0) == 3 && recv(s[1], got, 2, 0) == 2 && recv(s[1], got, sizeof(got), 0) == sizeof(got) &&
+            got[0] == 'b' && got[sizeof(got) - 1] == 'b', "they arrive one at a time, also a big one");
+    pid_t reader = fork();
+    if (reader == 0) {
+        close(s[0]);
+        nap(0.5);
+        int count = 0;
+        while (recv(s[1], got, sizeof(got), 0) == sizeof(got))
+            count++;
+        _exit(count == 50 ? 0 : 1);
+    }
+    close(s[1]);
+    int count = 0;
+    while (count < 50 && send(s[0], big, sizeof(big), 0) == sizeof(big))
+        count++;
+    close(s[0]);
+    int result = -1;
+    waitpid(reader, &result, 0);
+    check(count == 50 && result == 0, "sending waits while the queue is full");
+
+    // While the other end waits
+    socketpair(AF_UNIX, SOCK_SEQPACKET, 0, s);
+    pid_t pid = fork();
+    if (pid == 0) {
+        close(s[0]);
+        _exit(recv(s[1], &c, 1, 0) == 0 && read(s[1], &c, 1) == 0 ? 0 : 1);
+    }
+    close(s[1]);
+    nap(0.3);
+    close(s[0]);
+    int status = -1;
+    double start = now_sec();
+    while (waitpid(pid, &status, WNOHANG) == 0 && now_sec() - start < 5)
+        nap(0.05);
+    if (status == -1)
+        kill(pid, SIGKILL);
+    check(status == 0, "a process that was waiting continues");
+}
+
+// ---------------------------------------------------------------------------
+// O_EXCL followed symlinks, and renameat2() didn't have any flags
+// ---------------------------------------------------------------------------
+static int file_size(const char *path) {
+    struct stat st;
+    return stat(path, &st) < 0 ? -1 : (int) st.st_size;
+}
+
+static void test_create_rename(const char *dir) {
+    section("create and rename without replacing");
+    char a[512], b[512], c[512], sub[512], name[600];
+    snprintf(a, sizeof(a), "%s/ren_a", dir);
+    snprintf(b, sizeof(b), "%s/ren_b", dir);
+    snprintf(c, sizeof(c), "%s/ren_c", dir);
+    snprintf(sub, sizeof(sub), "%s/ren_dir", dir);
+    snprintf(name, sizeof(name), "%s/file", sub);
+    errno = 0;
+    check(symlink(b, a) == 0 && open(a, O_CREAT | O_EXCL | O_WRONLY, 0644) < 0 && errno == EEXIST, "O_EXCL on a symlink to nothing -> EEXIST");
+    check(access(b, F_OK) < 0, "and nothing was created");
+    unlink(a);
+    errno = 0;
+    check(mkdir(sub, 0755) == 0 && open(sub, O_CREAT | O_RDONLY, 0644) < 0 && errno == EISDIR, "O_CREAT on a directory -> EISDIR");
+
+    int fd = open(a, O_CREAT | O_EXCL | O_WRONLY, 0600);
+    write(fd, "a", 1);
+    close(fd);
+    fd = open(b, O_CREAT | O_EXCL | O_WRONLY, 0644);
+    write(fd, "bb", 2);
+    close(fd);
+    errno = 0;
+    check(syscall(SYS_renameat2, AT_FDCWD, a, AT_FDCWD, b, 1) < 0 && errno == EEXIST, "RENAME_NOREPLACE -> EEXIST");
+    check(file_size(a) == 1 && file_size(b) == 2, "both files are unchanged");
+    check(syscall(SYS_renameat2, AT_FDCWD, a, AT_FDCWD, c, 1) == 0 && file_size(c) == 1 && file_size(a) == -1, "RENAME_NOREPLACE to a new name");
+    struct stat before, after;
+    stat(c, &before);
+    check(syscall(SYS_renameat2, AT_FDCWD, b, AT_FDCWD, c, 2) == 0 && file_size(b) == 1 && file_size(c) == 2, "RENAME_EXCHANGE");
+    check(stat(b, &after) == 0 && after.st_ino == before.st_ino && (after.st_mode & 0777) == 0600, "also exchanges the permissions");
+    fd = open(name, O_CREAT | O_WRONLY, 0644);
+    close(fd);
+    snprintf(name, sizeof(name), "%s/file", b);
+    check(syscall(SYS_renameat2, AT_FDCWD, b, AT_FDCWD, sub, 2) == 0 && file_size(name) == 0 && file_size(sub) == 1, "RENAME_EXCHANGE of a file and a directory");
+    errno = 0;
+    check(syscall(SYS_renameat2, AT_FDCWD, a, AT_FDCWD, c, 2) < 0 && errno == ENOENT, "RENAME_EXCHANGE with a missing file -> ENOENT");
+    errno = 0;
+    check(syscall(SYS_renameat2, AT_FDCWD, b, AT_FDCWD, c, 3) < 0 && errno == EINVAL, "both flags -> EINVAL");
+    check(unlink(name) == 0 && rmdir(b) == 0 && unlink(sub) == 0 && unlink(c) == 0, "everything can be deleted");
+}
+
+// ---------------------------------------------------------------------------
+// Reading from a terminal whose other side is gone returned 0 on the wrong side,
+// and a read that was already waiting could wait forever.
+// ---------------------------------------------------------------------------
+static void test_terminal_close(void) {
+    section("a terminal whose other side is closed");
+    char buf[64];
+    int master = posix_openpt(O_RDWR | O_NOCTTY);
+    check(master >= 0 && grantpt(master) == 0 && unlockpt(master) == 0, "open a terminal");
+    int slave = open(ptsname(master), O_RDWR | O_NOCTTY);
+    write(slave, "last", 4);
+    close(slave);
+    check(read(master, buf, sizeof(buf)) == 4, "what was written before can be read");
+    errno = 0;
+    check(read(master, buf, sizeof(buf)) < 0 && errno == EIO, "then read -> EIO");
+    close(master);
+
+    for (int raw = 0; raw < 2; raw++) {
+        master = posix_openpt(O_RDWR | O_NOCTTY);
+        unlockpt(master);
+        slave = open(ptsname(master), O_RDWR | O_NOCTTY);
+        struct termios t;
+        tcgetattr(slave, &t);
+        if (raw)
+            cfmakeraw(&t);
+        tcsetattr(slave, TCSANOW, &t);
+        pid_t pid = fork();
+        if (pid == 0) {
+            signal(SIGHUP, SIG_IGN);
+            close(master);
+            _exit(read(slave, buf, sizeof(buf)) == 0 ? 0 : 1);
+        }
+        nap(0.3);
+        close(master);
+        int status = -1;
+        double start = now_sec();
+        while (waitpid(pid, &status, WNOHANG) == 0 && now_sec() - start < 5)
+            nap(0.05);
+        if (status == -1)
+            kill(pid, SIGKILL);
+        check(status == 0, raw ? "the same in raw mode" : "a program waiting for input gets the end of the file");
+        close(slave);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The programs in a terminal weren't told when it was closed, and Shellix itself
+// crashed when a background program ended after its session leader.
+// ---------------------------------------------------------------------------
+static void test_session_end(void) {
+    section("the end of a session");
+    prctl(PR_SET_CHILD_SUBREAPER, 1);
+    // 0: the terminal is closed, 1: the leader ends while a program is in the foreground, 2: and one in the background
+    for (int kind = 0; kind < 3; kind++) {
+        int p[2];
+        pipe(p);
+        int master = posix_openpt(O_RDWR | O_NOCTTY);
+        unlockpt(master);
+        pid_t leader = fork();
+        if (leader == 0) {
+            setsid();
+            int slave = open(ptsname(master), O_RDWR);
+            ioctl(slave, TIOCSCTTY, 0);
+            close(master);
+            pid_t job = kind == 0 ? 0 : fork();
+            if (job == 0) {
+                if (kind != 0)
+                    setpgid(0, 0);
+                write(p[1], "r", 1);
+                nap(kind == 2 ? 0.6 : 8);
+                write(p[1], "e", 1); // not reached if SIGHUP arrives
+                _exit(0);
+            }
+            signal(SIGTTOU, SIG_IGN);
+            setpgid(job, job);
+            if (kind == 1)
+                tcsetpgrp(slave, job);
+            nap(0.3);
+            _exit(0);
+        }
+        close(p[1]);
+        char byte = 0;
+        read(p[0], &byte, 1);
+        double start = now_sec();
+        if (kind == 0) {
+            nap(0.1);
+            close(master);
+            int status = 0;
+            waitpid(leader, &status, 0);
+            check(WIFSIGNALED(status) && WTERMSIG(status) == SIGHUP, "closing the terminal sends SIGHUP to the session leader");
+        } else {
+            waitpid(leader, NULL, 0);
+            ssize_t n = read(p[0], &byte, 1);
+            if (kind == 1)
+                check(n == 0 && now_sec() - start < 4, "SIGHUP for the foreground program when the leader ends");
+            else
+                check(n == 1, "a background program goes on");
+            while (waitpid(-1, NULL, 0) > 0)
+                ;
+            check(1, "and nothing crashes when it ends");
+            close(master);
+        }
+        close(p[0]);
+    }
+    prctl(PR_SET_CHILD_SUBREAPER, 0);
+}
+
+// ---------------------------------------------------------------------------
+// Many files in /proc were missing
+// ---------------------------------------------------------------------------
+static char proc_text[65536];
+static const char *proc_read(const char *path) {
+    int fd = open(path, O_RDONLY);
+    ssize_t n = fd < 0 ? -1 : 0, total = 0;
+    while (n >= 0 && total < (ssize_t) sizeof(proc_text) - 1 && (n = read(fd, proc_text + total, sizeof(proc_text) - 1 - total)) > 0)
+        total += n;
+    if (fd >= 0)
+        close(fd);
+    for (ssize_t i = 0; i < total; i++)
+        if (proc_text[i] == '\0')
+            proc_text[i] = '\n';
+    proc_text[total] = '\0';
+    return proc_text;
+}
+
+static void test_proc_files(const char *file) {
+    section("files in /proc");
+    char text[256];
+    snprintf(text, sizeof(text), "\nPid:\t%d\nPPid:\t%d\n", getpid(), getppid());
+    check(strstr(proc_read("/proc/self/status"), text) != NULL, "status has the right pids");
+    check(strstr(proc_text, "\nVmRSS:\t") && strstr(proc_text, "\nThreads:\t1\n") && strstr(proc_text, "\nUid:\t"), "and memory, threads and user");
+    extern char **environ;
+    proc_read("/proc/self/environ");
+    check(environ[0] == NULL ? proc_text[0] == '\0' : strstr(proc_text, environ[0]) != NULL, "environ");
+    check(strstr(proc_read("/proc/self/limits"), "Max open files") != NULL, "limits");
+    check(strstr(proc_read("/proc/self/mounts"), " / ") && strstr(proc_read("/proc/self/mountinfo"), " / / rw"), "mounts and mountinfo");
+    check(strstr(proc_read("/proc/filesystems"), "\ttmpfs\n") != NULL, "filesystems");
+
+    int fd = open("/proc/self/comm", O_WRONLY);
+    check(write(fd, "newname\n", 8) == 8 && strcmp(proc_read("/proc/self/comm"), "newname\n") == 0, "comm can be changed");
+    close(fd);
+    fd = open("/proc/self/oom_score_adj", O_WRONLY);
+    check(write(fd, "100", 3) == 3 && strcmp(proc_read("/proc/self/oom_score_adj"), "100\n") == 0, "oom_score_adj can be changed");
+    close(fd);
+    ssize_t n = readlink("/proc/self/root", text, sizeof(text));
+    check(n == 1 && text[0] == '/', "root");
+
+    fd = open(file, O_RDWR | O_APPEND);
+    lseek(fd, 5, SEEK_SET);
+    snprintf(text, sizeof(text), "/proc/self/fdinfo/%d", fd);
+    check(strstr(proc_read(text), "pos:\t5\n") != NULL, "fdinfo has the position");
+    close(fd);
+    fd = open("/proc/self/fdinfo", O_RDONLY | O_DIRECTORY);
+    check(fd >= 0, "fdinfo is a folder");
+    close(fd);
+
+    struct utsname uts;
+    uname(&uts);
+    snprintf(text, sizeof(text), "%s\n", uts.release);
+    check(strcmp(proc_read("/proc/sys/kernel/osrelease"), text) == 0, "sys/kernel/osrelease");
+    char boot_id[64];
+    snprintf(boot_id, sizeof(boot_id), "%s", proc_read("/proc/sys/kernel/random/boot_id"));
+    check(strlen(boot_id) == 37 && strcmp(boot_id, proc_read("/proc/sys/kernel/random/boot_id")) == 0, "boot_id stays the same");
+    snprintf(text, sizeof(text), "%s", proc_read("/proc/sys/kernel/random/uuid"));
+    check(strlen(text) == 37 && strcmp(text, proc_read("/proc/sys/kernel/random/uuid")) != 0, "uuid doesn't");
+    check(atoi(proc_read("/proc/sys/kernel/pid_max")) > 0 && atoi(proc_read("/proc/sys/net/core/somaxconn")) > 0 &&
+            atoi(proc_read("/proc/sys/fs/file-max")) > 0, "other numbers in sys");
+
+    int server = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in addr = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    socklen_t len = sizeof(addr);
+    bind(server, (void *) &addr, sizeof(addr));
+    listen(server, 1);
+    getsockname(server, (void *) &addr, &len);
+    struct stat st;
+    fstat(server, &st);
+    snprintf(text, sizeof(text), " 0100007F:%04X 00000000:0000 0A ", ntohs(addr.sin_port));
+    const char *line = strstr(proc_read("/proc/net/tcp"), text);
+    check(line != NULL, "net/tcp shows a listening socket");
+    snprintf(text, sizeof(text), " %lu 1 ", (unsigned long) st.st_ino);
+    check(line != NULL && strstr(line, text) != NULL, "with its inode");
+    close(server);
 }
 
 int main(int argc, char **argv) {
@@ -833,7 +1192,14 @@ int main(int argc, char **argv) {
     test_loadavg_and_devices();
     test_child_cpu_time();
     test_file_locks(file);
+    test_many_unix_sockets();
+    test_rusage();
     test_hidden_files(dir);
+    test_seqpacket_close();
+    test_create_rename(dir);
+    test_terminal_close();
+    test_session_end();
+    test_proc_files(file);
     test_waitpid_across_timeout();
     test_signal_still_interrupts();
     test_waitid_siginfo();

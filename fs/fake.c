@@ -164,7 +164,7 @@ static int fakefs_rmdir(struct mount *mount, const char *path) {
     return 0;
 }
 
-static int fakefs_rename(struct mount *mount, const char *src, const char *dst) {
+static int fakefs_rename(struct mount *mount, const char *src, const char *dst, int flags) {
     struct fakefs_db *fs = &mount->fakefs;
     db_begin_write(fs);
     // [T-shellix-inode-orphan-pending] `update or replace` overwrites dst's
@@ -174,16 +174,29 @@ static int fakefs_rename(struct mount *mount, const char *src, const char *dst) 
     // at every close, which only ever caught the open case anyway.
     inode_t replaced_ino = path_get_inode(fs, dst);
     inode_t src_ino = path_get_inode(fs, src);
+    if (src_ino != 0 && replaced_ino != 0 && flags & RENAME_NOREPLACE_) {
+        db_rollback(fs);
+        return _EEXIST;
+    }
     // Renaming a file to another name of the same file does nothing, so both
     // names have to stay in the database too.
     if (src_ino != 0 && replaced_ino == src_ino) {
         db_rollback(fs);
         return 0;
     }
-    path_rename(fs, src, dst);
+    if (flags & RENAME_EXCHANGE_) {
+        // Not a normalized path, so nothing else can have this name
+        static const char temp[] = "//exchange";
+        path_rename(fs, dst, temp);
+        path_rename(fs, src, dst);
+        path_rename(fs, temp, src);
+        replaced_ino = 0; // it's still there, under the other name
+    } else {
+        path_rename(fs, src, dst);
+    }
     if (replaced_ino != 0)
         inode_note_orphan(fs, replaced_ino);
-    int err = realfs.rename(mount, src, dst);
+    int err = realfs.rename(mount, src, dst, flags);
     if (err < 0) {
         db_rollback(fs);
         return err;
