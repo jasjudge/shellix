@@ -310,6 +310,9 @@ static void receive_signal(struct sighand *sighand, struct siginfo_ *info) {
     STRACE("%d receiving signal %d\n", current->pid, sig);
 
     int action_type = signal_action(sighand, sig);
+    // A signal that init had blocked when it was sent, see kill_task
+    if (current->parent == NULL && info->code <= 0 && (action_type == SIGNAL_KILL || action_type == SIGNAL_STOP))
+        return;
     switch (action_type) {
         case SIGNAL_IGNORE:
             return;
@@ -878,11 +881,13 @@ static int kill_task(struct task *task, dword_t sig) {
             current->euid != task->uid &&
             current->euid != task->suid)
         return _EPERM;
-    // Like Linux, the first process (init) only gets the signals it has a handler for. Anything else, even
-    // SIGKILL and SIGSTOP, is dropped, so it can't be stopped or killed by accident.
+    // Like Linux, the first process (init) only gets the signals it has a handler for, or that it blocked: it can wait
+    // for those with sigtimedwait, which is what busybox init does. Anything else, even SIGKILL and SIGSTOP, is dropped,
+    // so it can't be stopped or killed by accident.
     if (task->parent == NULL && sig != 0 && task->sighand != NULL) {
         lock(&task->sighand->lock);
-        bool handled = signal_action(task->sighand, sig) == SIGNAL_CALL_HANDLER;
+        bool handled = signal_action(task->sighand, sig) == SIGNAL_CALL_HANDLER ||
+            (signal_is_blockable(sig) && sigset_has(task->blocked, sig));
         unlock(&task->sighand->lock);
         if (!handled)
             return 0;

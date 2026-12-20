@@ -20,6 +20,10 @@ run 'apk add -q strace python3 nodejs npm gcc musl-dev linux-headers git sqlite 
 tar -cf - tests/device tests/syscalls tests/regress | run 'mkdir -p /src && tar -xf - -C /src'
 run 'cd /src && sh tests/device/build.sh / ci'
 
+# poweroff ends everything and closes Shellix
+run 'sleep 100 & (sleep 1; poweroff -f) & sleep 20; touch /root/still-running'
+case "$(run 'ls /root')" in *still-running*) echo "poweroff didn't close Shellix" >&2; exit 1 ;; esac
+
 # precompiled-code is skipped: the precompiled code is made for the iPhone app, so the Mac version doesn't use it
 status=0
 run 'cd /root && shellix-test -o test.out -s precompiled-code' || status=$?

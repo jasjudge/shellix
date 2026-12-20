@@ -90,6 +90,9 @@ int_t sys_arch_prctl(int_t code, addr_t addr) {
 
 #define REBOOT_CMD_CAD_OFF 0
 #define REBOOT_CMD_CAD_ON 0x89abcdef
+#define REBOOT_CMD_RESTART 0x01234567
+#define REBOOT_CMD_HALT 0xcdef0123
+#define REBOOT_CMD_POWER_OFF 0x4321fedc
 
 int_t sys_reboot(int_t magic, int_t magic2, int_t cmd) {
     STRACE("reboot(%#x, %d, %d)", magic, magic2, cmd);
@@ -102,10 +105,21 @@ int_t sys_reboot(int_t magic, int_t magic2, int_t cmd) {
              magic2 != REBOOT_MAGIC2C))
         return _EINVAL;
 
-    switch (cmd) {
+    switch ((dword_t) cmd) {
         case REBOOT_CMD_CAD_ON:
         case REBOOT_CMD_CAD_OFF:
             return 0;
+        case REBOOT_CMD_RESTART:
+        case REBOOT_CMD_HALT:
+        case REBOOT_CMD_POWER_OFF: {
+            // Like in a container, this ends init, and everything else with it. See halt_system.
+            lock(&pids_lock);
+            struct task *init = pid_get_task(1);
+            if (init != NULL)
+                send_signal(init, SIGKILL_, SIGINFO_NIL);
+            unlock(&pids_lock);
+            return 0;
+        }
         default:
             return _EPERM;
     }

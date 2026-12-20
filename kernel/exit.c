@@ -494,9 +494,8 @@ noreturn void do_exit_group(int status) {
     do_exit(status);
 }
 
-// always called from init process
+// always called from init process, with pids_lock
 static void halt_system(void) {
-    int max_iterations = 10; // Timeout: wait maximum 10 seconds
     for (int state = 0; state < 3; state++) {
         int tasks_found = 0;
         for (int i = 2; i < MAX_PID; i++) {
@@ -518,12 +517,19 @@ static void halt_system(void) {
         if (tasks_found == 0)
             break;
         if (state != 2) {
-            sleep(1);
-            // Timeout protection: if we've waited too long, force exit
-            if (--max_iterations <= 0) {
-                printk("halt_system: timeout after 10 seconds, %d tasks remaining\n", tasks_found);
-                break;
+            // Wait up to a second for them to end, which they need the lock for
+            for (int wait = 0; wait < 20 && tasks_found != 0; wait++) {
+                unlock(&pids_lock);
+                usleep(50000);
+                lock(&pids_lock);
+                tasks_found = 0;
+                for (int i = 2; i < MAX_PID; i++) {
+                    if (pid_get_task(i) != NULL)
+                        tasks_found++;
+                }
             }
+            if (tasks_found == 0)
+                break;
         }
     }
 
