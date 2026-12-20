@@ -313,6 +313,63 @@ static bool fd_is_netlink_stub(struct fd *fd) {
 
 static lock_t peer_lock = LOCK_INITIALIZER;
 
+// Unix sockets that are connected, but that the other side hasn't accepted yet. connect() sends the socket's number as
+// the first 8 bytes, and accept() reads it and links the two ends. connect() doesn't wait for that, because a program can
+// connect to itself and only accept afterwards. A socket that's closed first is taken off the list. Locked by peer_lock.
+static struct list pending_connects = LIST_INITIALIZER(pending_connects);
+static uint64_t last_connect_id = 0;
+
+static void fill_cred(struct ucred_ *cred);
+
+static void unix_connect_begin(struct fd *sock) {
+    lock(&peer_lock);
+    fill_cred(&sock->socket.unix_cred);
+    sock->socket.unix_connect_id = ++last_connect_id;
+    list_add_tail(&pending_connects, &sock->socket.unix_pending);
+    unlock(&peer_lock);
+}
+
+// Must hold peer_lock
+static void unix_connect_end(struct fd *sock) {
+    if (sock->socket.unix_connect_id == 0)
+        return;
+    sock->socket.unix_connect_id = 0;
+    list_remove(&sock->socket.unix_pending);
+}
+
+// Links an accepted socket to the one that connected to it
+static void unix_accepted(struct fd *client_fd) {
+    // The number is sent right after connecting, but accept() can be faster, and a nonblocking read would miss it
+    struct pollfd pollfd = {.fd = client_fd->real_fd, .events = POLLIN};
+    while (poll(&pollfd, 1, 1000) < 0 && errno == EINTR) {}
+    uint64_t id;
+    ssize_t res = read(client_fd->real_fd, &id, sizeof(id));
+
+    lock(&peer_lock);
+    fill_cred(&client_fd->socket.unix_cred);
+    if (res == sizeof(id)) {
+        struct fd *peer;
+        list_for_each_entry(&pending_connects, peer, socket.unix_pending) {
+            if (peer->socket.unix_connect_id != id)
+                continue;
+            unix_connect_end(peer);
+            client_fd->socket.unix_peer = peer;
+            peer->socket.unix_peer = client_fd;
+            // File descriptors that were sent before this was accepted
+            lock(&peer->lock);
+            struct scm *scm, *tmp;
+            list_for_each_entry_safe(&peer->socket.unix_scm, scm, tmp, queue) {
+                list_remove(&scm->queue);
+                list_add_tail(&client_fd->socket.unix_scm, &scm->queue);
+            }
+            unlock(&peer->lock);
+            notify(&peer->socket.unix_got_peer);
+            break;
+        }
+    }
+    unlock(&peer_lock);
+}
+
 // [T-shellix-host-fd-double-close] Owns sock_fd from here on: on any failure it is
 // already closed (f_install() closes the fd it could not install, and with it
 // real_fd). Callers used to close() it again, which closes whatever the app
@@ -701,9 +758,20 @@ int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
     if (err < 0)
         return err;
 
+    // Nobody accepts datagram sockets
+    bool unix_connecting = sock->socket.domain == AF_LOCAL_ && sock->socket.type != SOCK_DGRAM_ &&
+        sock->socket.unix_peer == NULL && sock->socket.unix_connect_id == 0;
+    if (unix_connecting)
+        unix_connect_begin(sock);
+
     err = connect(sock->real_fd, (void *) &sockaddr, sockaddr_len);
     if (err < 0) {
         int ce = errno;
+        if (unix_connecting) {
+            lock(&peer_lock);
+            unix_connect_end(sock);
+            unlock(&peer_lock);
+        }
         // Log connect failures except the routine nonblock in-progress case,
         // so VPN / routing issues are visible in user-shared logs.
         if (ce != EINPROGRESS && ce != EALREADY) {
@@ -714,16 +782,11 @@ int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
         return errno_map();
     }
 
-    if (sock->socket.domain == AF_LOCAL_) {
-        fill_cred(&sock->socket.unix_cred);
-        assert(sock->socket.unix_peer == NULL);
-        // Send a pointer to ourselves to the other end so they can set up the peer pointers.
-        ssize_t res = write(sock->real_fd, &sock, sizeof(struct fd *));
-        if (res == sizeof(struct fd *)) {
-            // Wait for acknowledgement that it happened.
+    if (unix_connecting) {
+        uint64_t id = sock->socket.unix_connect_id;
+        if (write(sock->real_fd, &id, sizeof(id)) != sizeof(id)) {
             lock(&peer_lock);
-            while (sock->socket.unix_peer == NULL)
-                wait_for_ignore_signals(&sock->socket.unix_got_peer, &peer_lock, NULL);
+            unix_connect_end(sock);
             unlock(&peer_lock);
         }
     }
@@ -788,17 +851,11 @@ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
         return client_f;
 
     if (sock->socket.domain == AF_LOCAL_) {
-        lock(&peer_lock);
-        struct fd *client_fd = f_get(client_f);
-        fill_cred(&client_fd->socket.unix_cred);
-        struct fd *peer;
-        ssize_t res = read(client, &peer, sizeof(peer));
-        if (res == sizeof(peer)) {
-            client_fd->socket.unix_peer = peer;
-            peer->socket.unix_peer = client_fd;
-            notify(&peer->socket.unix_got_peer);
+        struct fd *client_fd = f_get_retained(client_f);
+        if (client_fd != NULL) {
+            unix_accepted(client_fd);
+            fd_close(client_fd);
         }
-        unlock(&peer_lock);
     }
 
     return client_f;
@@ -1329,6 +1386,12 @@ int_t sys_getsockopt(fd_t sock_fd, dword_t level, dword_t option, addr_t value_a
         if (value_len != sizeof(*cred))
             return _EINVAL;
         lock(&peer_lock);
+        // Who accepts the connection isn't known before that happens, so give it a moment
+        struct timespec timeout = {.tv_sec = 1};
+        while (sock->socket.domain == AF_LOCAL_ && sock->socket.unix_connect_id != 0) {
+            if (wait_for(&sock->socket.unix_got_peer, &peer_lock, &timeout) < 0)
+                break;
+        }
         if (sock->socket.domain != AF_LOCAL_ || sock->socket.unix_peer == NULL) {
             cred->pid = 0;
             cred->uid = cred->gid = -1;
@@ -1536,6 +1599,8 @@ int_t sys_sendmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
             }
             lock(&peer_lock);
             struct fd *peer = sock->socket.unix_peer;
+            if (peer == NULL && sock->socket.unix_connect_id != 0)
+                peer = sock; // not accepted yet, unix_accepted moves it to the other end
             if (peer == NULL) {
                 unlock(&peer_lock);
                 err = _EPIPE;
@@ -1567,11 +1632,11 @@ out_free_scm:
     if (scm != NULL) {
         lock(&peer_lock);
         struct fd *peer = sock->socket.unix_peer;
-        if (peer != NULL) {
-            lock(&peer->lock);
-            list_remove_safe(&scm->queue);
-            unlock(&peer->lock);
-        }
+        if (peer == NULL)
+            peer = sock;
+        lock(&peer->lock);
+        list_remove_safe(&scm->queue);
+        unlock(&peer->lock);
         unlock(&peer_lock);
         scm_free(scm);
     }
@@ -1711,15 +1776,21 @@ int_t sys_recvmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
         close(dummy_fd);
 
         lock(&sock->lock);
-        assert(!list_empty(&sock->socket.unix_scm));
-        struct scm *scm = list_first_entry(&sock->socket.unix_scm, struct scm, queue);
-        list_remove(&scm->queue);
+        // It's empty if the sender was closed before its connection was accepted
+        struct scm *scm = NULL;
+        if (!list_empty(&sock->socket.unix_scm)) {
+            scm = list_first_entry(&sock->socket.unix_scm, struct scm, queue);
+            list_remove(&scm->queue);
+        }
         unlock(&sock->lock);
 
         if (res < 0) {
-            scm_free(scm);
+            if (scm != NULL)
+                scm_free(scm);
             return err;
         }
+        if (scm == NULL)
+            goto no_control;
 
         uint8_t msg_control[sizeof(struct cmsghdr_) + scm->num_fds * sizeof(fd_t)];
         struct cmsghdr_ *cmsg = (void *) msg_control;
@@ -1735,6 +1806,7 @@ int_t sys_recvmsg(fd_t sock_fd, addr_t msghdr_addr, int_t flags) {
             return _EFAULT;
         msg_fake.msg_controllen = sizeof(msg_control);
     }
+no_control:
 
     // by now the iovecs and scm have been freed so we can return
     if (res < 0)
@@ -1939,6 +2011,8 @@ static int sock_close(struct fd *fd) {
     struct fd *peer = fd->socket.unix_peer;
     if (peer != NULL)
         peer->socket.unix_peer = NULL;
+    if (fd->socket.domain == AF_LOCAL_)
+        unix_connect_end(fd);
     unlock(&peer_lock);
     if (fd->socket.domain == AF_LOCAL_) {
         lock(&fd->lock);

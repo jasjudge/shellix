@@ -15,10 +15,14 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/resource.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -537,6 +541,229 @@ static void test_unlink_directory(const char *dir) {
     check(rmdir(sub) == 0, "rmdir(directory) succeeds");
 }
 
+// ---------------------------------------------------------------------------
+// open(O_APPEND | O_NONBLOCK) lost O_APPEND, because setting O_NONBLOCK on the
+// new fd replaced its other flags. The first write then went to the start of
+// the file, over what was already there.
+// ---------------------------------------------------------------------------
+static void test_append_nonblock(const char *dir) {
+    section("O_APPEND with O_NONBLOCK");
+
+    char path[512], buf[32] = {0};
+    snprintf(path, sizeof(path), "%s/append", dir);
+    int fd = open(path, O_CREAT | O_EXCL | O_WRONLY | O_APPEND | O_NONBLOCK, 0644);
+    check(fd >= 0, "create with O_APPEND|O_NONBLOCK");
+    int flags = fcntl(fd, F_GETFL);
+    check((flags & O_APPEND) && (flags & O_NONBLOCK), "F_GETFL has both flags");
+    check((flags & O_ACCMODE) == O_WRONLY, "F_GETFL still says write-only");
+    check(write(fd, "one\n", 4) == 4, "write");
+    close(fd);
+
+    fd = open(path, O_WRONLY | O_APPEND | O_NONBLOCK);
+    check(fd >= 0 && write(fd, "two\n", 4) == 4, "open again and write");
+    close(fd);
+
+    fd = open(path, O_RDONLY | O_NONBLOCK);
+    check(fd >= 0 && (fcntl(fd, F_GETFL) & O_APPEND) == 0, "O_NONBLOCK alone doesn't add O_APPEND");
+    ssize_t n = read(fd, buf, sizeof(buf) - 1);
+    check(n == 8 && strcmp(buf, "one\ntwo\n") == 0, "the second write was added after the first");
+    close(fd);
+    unlink(path);
+}
+
+// ---------------------------------------------------------------------------
+// connect() on a unix socket waited until the other side called accept(), and
+// couldn't be interrupted. A program that connects to itself hung, and even
+// SIGKILL didn't stop it. Connecting a datagram socket always hung.
+// ---------------------------------------------------------------------------
+static int send_fd(int sock, int fd) {
+    char byte = 'f', control[CMSG_SPACE(sizeof(int))] = {0};
+    struct iovec iov = {&byte, 1};
+    struct msghdr msg = {.msg_iov = &iov, .msg_iovlen = 1, .msg_control = control, .msg_controllen = sizeof(control)};
+    struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
+    cmsg->cmsg_level = SOL_SOCKET;
+    cmsg->cmsg_type = SCM_RIGHTS;
+    cmsg->cmsg_len = CMSG_LEN(sizeof(int));
+    memcpy(CMSG_DATA(cmsg), &fd, sizeof(int));
+    return sendmsg(sock, &msg, 0) == 1 ? 0 : -1;
+}
+
+static int receive_fd(int sock) {
+    char byte, control[CMSG_SPACE(sizeof(int))] = {0};
+    struct iovec iov = {&byte, 1};
+    struct msghdr msg = {.msg_iov = &iov, .msg_iovlen = 1, .msg_control = control, .msg_controllen = sizeof(control)};
+    if (recvmsg(sock, &msg, 0) != 1 || CMSG_FIRSTHDR(&msg) == NULL)
+        return -1;
+    int fd;
+    memcpy(&fd, CMSG_DATA(CMSG_FIRSTHDR(&msg)), sizeof(int));
+    return fd;
+}
+
+static void test_unix_connect(const char *dir) {
+    section("connect() on a unix socket before accept()");
+
+    pid_t pid = fork();
+    if (pid == 0) {
+        int before = fail;
+        struct sockaddr_un addr = {.sun_family = AF_UNIX};
+        snprintf(addr.sun_path, sizeof(addr.sun_path), "%s/unix", dir);
+        unlink(addr.sun_path); // from a run that was stopped
+        char buf[16] = {0};
+        struct ucred cred = {0};
+        socklen_t len = sizeof(cred);
+
+        int server = socket(AF_UNIX, SOCK_STREAM, 0), client = socket(AF_UNIX, SOCK_STREAM, 0);
+        check(bind(server, (void *) &addr, sizeof(addr)) == 0, "bind");
+        errno = 0;
+        check(connect(client, (void *) &addr, sizeof(addr)) < 0 && errno == ECONNREFUSED, "connect before listen -> ECONNREFUSED");
+        check(listen(server, 5) == 0, "listen");
+        check(connect(client, (void *) &addr, sizeof(addr)) == 0, "connect returns before accept");
+        check(write(client, "early", 5) == 5, "write before accept");
+        int accepted = accept(server, NULL, NULL);
+        check(accepted >= 0, "accept");
+        check(read(accepted, buf, sizeof(buf)) == 5 && memcmp(buf, "early", 5) == 0, "only the written bytes arrive");
+        check(getsockopt(accepted, SOL_SOCKET, SO_PEERCRED, &cred, &len) == 0 && cred.pid == getpid(), "SO_PEERCRED of the client");
+        len = sizeof(cred);
+        check(getsockopt(client, SOL_SOCKET, SO_PEERCRED, &cred, &len) == 0 && cred.pid == getpid(), "SO_PEERCRED of the server");
+        close(client);
+        check(read(accepted, buf, sizeof(buf)) == 0, "end of file after close");
+        close(accepted);
+
+        // Two at once have to be linked to the right ones, also when descriptors are sent early
+        int one = socket(AF_UNIX, SOCK_STREAM, 0), two = socket(AF_UNIX, SOCK_STREAM, 0), p[2];
+        check(pipe(p) == 0 && connect(one, (void *) &addr, sizeof(addr)) == 0 && connect(two, (void *) &addr, sizeof(addr)) == 0, "two connections");
+        check(send_fd(two, p[1]) == 0, "send a descriptor before accept");
+        int first = accept(server, NULL, NULL), second = accept(server, NULL, NULL), got = receive_fd(second);
+        check(got >= 0 && write(got, "pipe", 4) == 4 && read(p[0], buf, sizeof(buf)) == 4 && memcmp(buf, "pipe", 4) == 0, "the descriptor arrives");
+        check(send_fd(first, p[0]) == 0 && receive_fd(one) >= 0, "and one the other way");
+        close(one); close(two); close(first); close(second);
+
+        // Closed before it was accepted
+        client = socket(AF_UNIX, SOCK_STREAM, 0);
+        check(connect(client, (void *) &addr, sizeof(addr)) == 0 && write(client, "gone", 4) == 4 && send_fd(client, p[0]) == 0, "connect, write and send a descriptor");
+        close(client);
+        accepted = accept(server, NULL, NULL);
+        check(accepted >= 0 && read(accepted, buf, 4) == 4 && memcmp(buf, "gone", 4) == 0, "accept after the client closed");
+        receive_fd(accepted); // Linux delivers it, here it's gone, but it can't crash
+        close(accepted);
+        close(server);
+        unlink(addr.sun_path);
+
+        server = socket(AF_UNIX, SOCK_DGRAM, 0);
+        client = socket(AF_UNIX, SOCK_DGRAM, 0);
+        check(bind(server, (void *) &addr, sizeof(addr)) == 0 && connect(client, (void *) &addr, sizeof(addr)) == 0, "connect a datagram socket");
+        check(write(client, "dgram", 5) == 5 && read(server, buf, sizeof(buf)) == 5 && memcmp(buf, "dgram", 5) == 0, "the first datagram is the written one");
+        unlink(addr.sun_path);
+
+        printf("UNIX %d %d\n", pass, fail);
+        fflush(stdout);
+        _exit(fail != before);
+    }
+
+    int status = -1;
+    double start = now_sec();
+    while (waitpid(pid, &status, WNOHANG) == 0 && now_sec() - start < 15)
+        nap(0.05);
+    if (status == -1)
+        kill(pid, SIGKILL);
+    check(status == 0, "all of it finished without hanging");
+}
+
+// ---------------------------------------------------------------------------
+// /proc/loadavg didn't exist, and mounts had the same st_dev as the root, so
+// df showed the wrong one.
+// ---------------------------------------------------------------------------
+static void test_loadavg_and_devices(void) {
+    section("/proc/loadavg and st_dev of mounts");
+    FILE *f = fopen("/proc/loadavg", "r");
+    float a, b, c;
+    int running, tasks, last;
+    check(f != NULL && fscanf(f, "%f %f %f %d/%d %d", &a, &b, &c, &running, &tasks, &last) == 6, "/proc/loadavg has 6 numbers");
+    if (f != NULL)
+        fclose(f);
+    struct stat root, proc, by_fd;
+    int fd = open("/proc/loadavg", O_RDONLY);
+    check(stat("/", &root) == 0 && stat("/proc", &proc) == 0 && root.st_dev != proc.st_dev, "/proc has another device number than /");
+    check(fstat(fd, &by_fd) == 0 && by_fd.st_dev == proc.st_dev, "stat and fstat agree on it");
+    close(fd);
+}
+
+// ---------------------------------------------------------------------------
+// A new process started with the CPU time of its parent's finished threads, so
+// `time sleep 1` in a program that had used a lot said "user 16.963".
+// ---------------------------------------------------------------------------
+static void *burn_thread(void *arg) {
+    burn(0.5);
+    return arg;
+}
+
+static void test_child_cpu_time(void) {
+    section("CPU time of a child");
+    pthread_t thread;
+    check(pthread_create(&thread, NULL, burn_thread, NULL) == 0 && pthread_join(thread, NULL) == 0, "a thread uses 0.5 s and exits");
+    pid_t pid = fork();
+    if (pid == 0)
+        _exit(0);
+    struct rusage usage;
+    int status;
+    check(wait4(pid, &status, 0, &usage) == pid, "wait4");
+    double used = usage.ru_utime.tv_sec + usage.ru_utime.tv_usec / 1e6;
+    check(used < 0.2, "the child doesn't get the thread's CPU time");
+}
+
+// ---------------------------------------------------------------------------
+// fcntl() read struct flock in its 32-bit layout, so a lock on byte n covered
+// everything before it, and F_SETLKW failed right away instead of waiting.
+// ---------------------------------------------------------------------------
+static int set_lock(int fd, int cmd, int type, off_t start, off_t len) {
+    struct flock lock = {.l_type = type, .l_whence = SEEK_SET, .l_start = start, .l_len = len};
+    return fcntl(fd, cmd, &lock);
+}
+
+static void test_file_locks(const char *file) {
+    section("fcntl() file locks");
+    const off_t big = 0x140000000; // more than 32 bits
+    int fd = open(file, O_RDWR), p[2];
+    pipe(p);
+    check(set_lock(fd, F_SETLK, F_WRLCK, 100, 10) == 0 && set_lock(fd, F_SETLK, F_WRLCK, big, 1) == 0, "lock bytes 100 to 109 and one far away");
+    pid_t pid = fork();
+    if (pid == 0) {
+        int before = fail, own = open(file, O_RDWR);
+        check(set_lock(own, F_SETLK, F_WRLCK, 0, 100) == 0, "the bytes before are free");
+        check(set_lock(own, F_SETLK, F_WRLCK, 110, 50) == 0, "the bytes after are free");
+        check(set_lock(own, F_SETLK, F_WRLCK, big + 1, 1) == 0 && set_lock(own, F_SETLK, F_WRLCK, big - 1, 1) == 0, "next to the far one is free");
+        check(set_lock(own, F_SETLK, F_RDLCK, 109, 1) < 0 && (errno == EAGAIN || errno == EACCES), "byte 109 is locked");
+        check(set_lock(own, F_SETLK, F_WRLCK, big, 1) < 0, "the far one is locked");
+        struct flock lock = {.l_type = F_WRLCK, .l_whence = SEEK_SET, .l_start = 105, .l_len = 100};
+        check(fcntl(own, F_GETLK, &lock) == 0 && lock.l_type == F_WRLCK && lock.l_start == 100 && lock.l_len == 10 && lock.l_pid == getppid(), "F_GETLK describes the lock");
+        write(p[1], "x", 1);
+        double start = now_sec();
+        check(set_lock(own, F_SETLKW, F_WRLCK, 105, 1) == 0, "F_SETLKW gets the lock");
+        check(now_sec() - start > 0.3, "after waiting for it");
+        fflush(stdout);
+        _exit(fail != before);
+    }
+    char byte;
+    read(p[0], &byte, 1);
+    nap(0.5);
+    check(set_lock(fd, F_SETLK, F_UNLCK, 100, 10) == 0, "unlock");
+    int status = -1;
+    double start = now_sec();
+    while (waitpid(pid, &status, WNOHANG) == 0 && now_sec() - start < 10)
+        nap(0.05);
+    if (status == -1)
+        kill(pid, SIGKILL);
+    check(status == 0, "the other process finished");
+
+    int other = open(file, O_RDWR);
+    check(set_lock(fd, F_OFD_SETLK, F_WRLCK, 0, 1) == 0 && set_lock(other, F_OFD_SETLK, F_WRLCK, 0, 1) < 0, "F_OFD_SETLK conflicts inside one process");
+    close(fd);
+    check(set_lock(other, F_OFD_SETLK, F_WRLCK, 0, 1) == 0, "and is released by close");
+    close(other);
+    close(p[0]);
+    close(p[1]);
+}
+
 int main(int argc, char **argv) {
     // Optional extra path to check stat/fstat on, e.g. a fakefs mount point.
     const char *extra_path = argc > 1 ? argv[1] : NULL;
@@ -566,6 +793,11 @@ int main(int argc, char **argv) {
     if (extra_path != NULL)
         test_stat_fstat_agreement(extra_path);
     test_unlink_directory(dir);
+    test_append_nonblock(dir);
+    test_unix_connect(dir);
+    test_loadavg_and_devices();
+    test_child_cpu_time();
+    test_file_locks(file);
     test_waitpid_across_timeout();
     test_signal_still_interrupts();
     test_waitid_siginfo();

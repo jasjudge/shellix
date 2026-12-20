@@ -95,7 +95,16 @@ struct mount {
     // If not NULL, /proc/mounts shows this instead of source, which the
     // filesystem uses for something else (tmpfs keeps its folder there)
     const char *shown_source;
+
+    // The device number that files in this mount have, or 0 to leave it as it
+    // is (for the root). Files on the same iOS volume have the same number as
+    // the root otherwise, and df would mix them up.
+    dword_t dev;
+    dword_t host_dev; // what it is without this
 };
+struct statbuf;
+// Call this after getting a file's statbuf from mount->fs
+void mount_fix_dev(struct mount *mount, struct statbuf *stat);
 extern lock_t mounts_lock;
 
 // returns a reference, which must be released

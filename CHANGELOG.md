@@ -4,6 +4,12 @@ Changes made in this fork by [jasjudge](https://github.com/jasjudge), compared t
 
 ## Unreleased: ARM64
 
+- Scrolling works in programs that use the whole screen, like `vim`, `tmux` and `htop`. Swiping only moved over lines that Shellix had kept from the program's screen, which were old and new text mixed together. Now the program gets mouse wheel events if it asked for them, and arrow keys otherwise, like in other terminals. What was in the terminal before the program started is kept apart and comes back when it ends. When iOS stopped the terminal's display in the background, a program that had been running for a long time could come back in the wrong mode, which is fixed too.
+- Connecting to a unix socket returns right away, like on Linux. It waited until the other side accepted the connection, and nothing could stop it, not even `kill -9`. Programs that connect to themselves froze, and so did ones that connect a datagram socket.
+- Locks on parts of files (`fcntl` with `F_SETLK`) lock the right part. They were read in the layout of 32-bit systems, so a lock on one byte could cover everything before it, and programs like SQLite could say that a database is locked when it wasn't. `F_SETLKW` waits for the lock now instead of failing right away, and `F_OFD_SETLK`, `F_OFD_SETLKW` and `F_OFD_GETLK` work.
+- `time` and other ways to see how much CPU time a program used give the right times. A new program started with the time of its parent's finished threads, so `time sleep 1` could say 17 seconds.
+- Added `/proc/loadavg`. Each mount has its own device number, so `df /` shows `/` and not another mount.
+- Files opened with both `O_APPEND` and `O_NONBLOCK` are appended to. `O_APPEND` was lost, so the first write went to the start of the file, over what was already there.
 - Reset Filesystem in Settings → Filesystems only resets the filesystem that's mounted at `/`, and keeps its name. It used to delete all of them. The launch and boot commands still go back to the default, because they might need a program that was in the old filesystem.
 - Deleting a folder as if it were a file (`unlink`) fails with "Is a directory", like on Linux, instead of "Operation not permitted". Programs that check for this to delete the folder the right way work now, including some installers.
 - Fixed a crash when opening Settings → Appearance after typing `exit`, or after Reset Repositories or Upgrade Alpine Linux. The preview terminal there tried to read the owner from a process that wasn't there anymore.

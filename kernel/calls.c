@@ -428,6 +428,7 @@ static inline int fast_fstat64(struct cpu_state *cpu) {
     // Convert to guest statbuf
     struct statbuf fake_stat = {};
     fake_stat.dev = dev_fake_from_real(real_stat.st_dev);
+    mount_fix_dev(fd->mount, &fake_stat);
     fake_stat.inode = real_stat.st_ino;
     fake_stat.mode = real_stat.st_mode;
     fake_stat.nlink = real_stat.st_nlink;

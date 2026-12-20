@@ -36,6 +36,7 @@ int fd_close(struct fd *fd) {
     int err = 0;
     if (--fd->refcount == 0) {
         poll_cleanup_fd(fd);
+        file_lock_remove_owned_by(fd, fd); // F_OFD_SETLK
         if (fd->ops->close)
             err = fd->ops->close(fd);
         // see comment in close in kernel/fs.h
@@ -204,7 +205,7 @@ fd_t f_install(struct fd *fd, int flags) {
         if (flags & O_CLOEXEC_)
             bit_set(f, current->files->cloexec);
         if (flags & O_NONBLOCK_)
-            fd_setflags(fd, O_NONBLOCK_);
+            fd_setflags(fd, fd_getflags(fd) | O_NONBLOCK_); // keep the others, like O_APPEND
     }
     unlock(&current->files->lock);
     return f;
@@ -253,9 +254,9 @@ void fdtable_do_cloexec(struct fdtable *table) {
 #define F_GETLK_ 5
 #define F_SETLK_ 6
 #define F_SETLKW_ 7
-#define F_GETLK64_ 12
-#define F_SETLK64_ 13
-#define F_SETLKW64_ 14
+#define F_OFD_GETLK_ 36
+#define F_OFD_SETLK_ 37
+#define F_OFD_SETLKW_ 38
 
 #define F_DUPFD_CLOEXEC_ 1030
 
@@ -308,7 +309,6 @@ dword_t sys_fcntl(fd_t f, dword_t cmd, addr_t arg) {
     struct fd *fd = f_get(f);
     if (fd == NULL)
         return _EBADF;
-    struct flock32_ flock32;
     struct flock_ flock;
     fd_t new_f;
     int err;
@@ -351,69 +351,31 @@ dword_t sys_fcntl(fd_t f, dword_t cmd, addr_t arg) {
             return memfd_get_seals(fd);
 
         case F_GETLK_:
-            STRACE("fcntl(%d, F_GETLK, %#x)", f, arg);
-            if (user_read(arg, &flock32, sizeof(flock32)))
-                return _EFAULT;
-            flock.type = flock32.type;
-            flock.whence = flock32.whence;
-            flock.start = flock32.start;
-            flock.len = flock32.len;
-            flock.pid = flock32.pid;
-            err = fcntl_getlk(fd, &flock);
-            if (err >= 0) {
-                flock32.type = flock.type;
-                flock32.whence = flock.whence;
-                flock32.start = flock.start;
-                flock32.len = flock.len;
-                flock32.pid = flock.pid;
-                if (user_write(arg, &flock32, sizeof(flock32)))
-                    return _EFAULT;
-            }
-            return err;
-
-        case F_GETLK64_:
-            STRACE("fcntl(%d, F_GETLK64, %#x)", f, arg);
+        case F_OFD_GETLK_:
+            STRACE("fcntl(%d, F_%sGETLK, %#x)", f, cmd == F_OFD_GETLK_ ? "OFD_" : "", arg);
             if (user_read(arg, &flock, sizeof(flock)))
                 return _EFAULT;
-            err = fcntl_getlk(fd, &flock);
-            if (err >= 0)
-                if (user_write(arg, &flock, sizeof(flock)))
-                    return _EFAULT;
+            err = fcntl_getlk(fd, &flock, cmd == F_OFD_GETLK_);
+            if (err >= 0 && user_write(arg, &flock, sizeof(flock)))
+                return _EFAULT;
             return err;
 
         case F_SETLK_:
         case F_SETLKW_:
-            STRACE("fcntl(%d, F_SETLK%*s, %#x)", f, cmd == F_SETLKW_, "W", arg);
-            if (user_read(arg, &flock32, sizeof(flock32)))
-                return _EFAULT;
-            flock.type = flock32.type;
-            flock.whence = flock32.whence;
-            flock.start = flock32.start;
-            flock.len = flock32.len;
-            flock.pid = flock32.pid;
-            return fcntl_setlk(fd, &flock, cmd == F_SETLKW64_);
-
-        case F_SETLK64_:
-        case F_SETLKW64_:
-            STRACE("fcntl(%d, F_SETLK%*s64, %#x)", f, cmd == F_SETLKW_, "W", arg);
+        case F_OFD_SETLK_:
+        case F_OFD_SETLKW_: {
+            bool ofd = cmd == F_OFD_SETLK_ || cmd == F_OFD_SETLKW_;
+            bool block = cmd == F_SETLKW_ || cmd == F_OFD_SETLKW_;
+            STRACE("fcntl(%d, F_%sSETLK%s, %#x)", f, ofd ? "OFD_" : "", block ? "W" : "", arg);
             if (user_read(arg, &flock, sizeof(flock)))
                 return _EFAULT;
-            return fcntl_setlk(fd, &flock, cmd == F_SETLKW_);
+            return fcntl_setlk(fd, &flock, block, ofd);
+        }
 
         default:
             STRACE("fcntl(%d, %d)", f, cmd);
             return _EINVAL;
     }
-}
-
-dword_t sys_fcntl32(fd_t fd, dword_t cmd, addr_t arg) {
-    switch (cmd) {
-        case F_GETLK64_:
-        case F_SETLK64_:
-        case F_SETLKW64_:
-            return _EINVAL;
-    }
-    return sys_fcntl(fd, cmd, arg);
 }
 
 // close_range(unsigned first, unsigned last, unsigned flags) — Linux 5.9+ syscall #436.

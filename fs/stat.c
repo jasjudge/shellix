@@ -64,11 +64,13 @@ int generic_statat(struct fd *at, const char *path_raw, struct statbuf *stat, bo
     struct mount *mount = find_mount_and_trim_path(path);
     memset(stat, 0, sizeof(*stat));
     err = mount->fs->stat(mount, path, stat);
+    mount_fix_dev(mount, stat);
     mount_release(mount);
     if (err == _ENOENT && follow_links) {
         struct fd *fd = proc_fd_open(at, path_raw);
         if (fd != NULL) {
             err = fd->mount->fs->fstat(fd, stat);
+            mount_fix_dev(fd->mount, stat);
             fd_close(fd);
         }
     }
@@ -121,6 +123,7 @@ dword_t sys_fstat64(fd_t fd_no, addr_t statbuf_addr) {
     int err = fd->mount->fs->fstat(fd, &stat);
     if (err < 0)
         return err;
+    mount_fix_dev(fd->mount, &stat);
     struct stat_arm64 arm64stat = stat_convert_arm64(stat);
     if (user_put(statbuf_addr, arm64stat))
         return _EFAULT;
@@ -144,6 +147,7 @@ dword_t sys_statx(fd_t at_f, addr_t path_addr, int_t flags, uint_t mask, addr_t 
         int err = fd->mount->fs->fstat(fd, &stat);
         if (err < 0)
             return err;
+        mount_fix_dev(fd->mount, &stat);
     } else {
         bool follow_links = !(flags & AT_SYMLINK_NOFOLLOW_);
         int err = generic_statat(at, path, &stat, follow_links);

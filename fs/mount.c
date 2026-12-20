@@ -2,7 +2,9 @@
 #include <sys/stat.h>
 #include "kernel/calls.h"
 #include "kernel/fs.h"
+#include "fs/dev.h"
 #include "fs/path.h"
+#include "fs/stat.h"
 #include "fs/real.h"
 
 #define MAX_FILESYSTEMS 10
@@ -111,6 +113,8 @@ int do_mount(const struct fs_ops *fs, const char *source, const char *point, con
     new_mount->bind_target = NULL;
     new_mount->bind_root = NULL;
     new_mount->shown_source = NULL;
+    new_mount->dev = new_mount->host_dev = 0;
+    new_mount->root_fd = -1;
     if (fs->mount) {
         int err = fs->mount(new_mount);
         if (err < 0) {
@@ -121,8 +125,22 @@ int do_mount(const struct fs_ops *fs, const char *source, const char *point, con
         }
     }
 
+    if (new_mount->point[0] != '\0') {
+        struct stat root_stat;
+        if (new_mount->root_fd >= 0 && fstat(new_mount->root_fd, &root_stat) == 0)
+            new_mount->host_dev = dev_fake_from_real(root_stat.st_dev);
+        // Like Linux does for filesystems that aren't on a disk
+        static _Atomic unsigned last_minor = 0;
+        new_mount->dev = dev_make(0, ++last_minor);
+    }
+
     mount_insert(new_mount);
     return 0;
+}
+
+void mount_fix_dev(struct mount *mount, struct statbuf *stat) {
+    if (mount->dev != 0 && (stat->dev == 0 || stat->dev == mount->host_dev))
+        stat->dev = mount->dev;
 }
 
 static void mount_insert(struct mount *new_mount) {

@@ -96,6 +96,26 @@ static int proc_show_uptime(struct proc_entry *UNUSED(entry), struct proc_data *
     return 0;
 }
 
+static int proc_show_loadavg(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+    struct uptime_info info = get_uptime();
+    unsigned tasks = 0;
+    pid_t_ last_pid = 0;
+    lock(&pids_lock);
+    for (pid_t_ pid = 1; pid <= MAX_PID; pid++) {
+        if (pid_get_task(pid) != NULL) {
+            tasks++;
+            last_pid = pid;
+        }
+    }
+    unlock(&pids_lock);
+    uint64_t loads[] = {info.load_1m, info.load_5m, info.load_15m};
+    for (int i = 0; i < 3; i++) // 16 bits after the point
+        proc_printf(buf, "%u.%02u ", (unsigned) (loads[i] >> 16), (unsigned) ((loads[i] & 0xffff) * 100 >> 16));
+    // At least the program that reads this is running
+    proc_printf(buf, "1/%u %d\n", tasks, last_pid);
+    return 0;
+}
+
 static int proc_readlink_self(struct proc_entry *UNUSED(entry), char *buf) {
     sprintf(buf, "%d/", current->tgid);
     return 0;
@@ -151,6 +171,7 @@ extern struct proc_children proc_net_children;
 struct proc_dir_entry proc_root_entries[] = {
     {"cpuinfo", .show = proc_show_cpuinfo},
     {"ish", S_IFDIR, .children = &proc_shellix_children},
+    {"loadavg", .show = proc_show_loadavg},
     {"meminfo", .show = proc_show_meminfo},
     {"mounts", .show = proc_show_mounts},
     {"net", S_IFDIR, .children = &proc_net_children},

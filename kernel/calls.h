@@ -102,7 +102,6 @@ dword_t sys_pwritev2(fd_t fd_no, addr_t iovec_addr, dword_t iovec_count,
                      dword_t pos_l, dword_t pos_h, dword_t flags);
 dword_t sys_ioctl(fd_t f, dword_t cmd, addr_t arg);
 dword_t sys_fcntl(fd_t f, dword_t cmd, addr_t arg);
-dword_t sys_fcntl32(fd_t fd, dword_t cmd, addr_t arg);
 dword_t sys_dup(fd_t fd);
 dword_t sys_dup2(fd_t fd, fd_t new_fd);
 dword_t sys_dup3(fd_t f, fd_t new_f, int_t flags);

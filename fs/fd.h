@@ -86,6 +86,11 @@ struct fd {
             bool netlink_owe_done;
             long netlink_rcvtimeo_ms; // SO_RCVTIMEO; 0 = wait
             cond_t unix_got_peer;
+            // While this is connected, but not accepted yet: its entry in
+            // pending_connects, and the number that accept() finds it by.
+            // Locked by peer_lock.
+            uint64_t unix_connect_id; // 0 = not waiting to be accepted
+            struct list unix_pending;
             // Queue of struct scm for sending file descriptors
             // locked by fd->lock
             struct list unix_scm;

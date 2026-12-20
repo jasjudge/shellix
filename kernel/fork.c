@@ -179,6 +179,7 @@ static struct tgroup *tgroup_copy(struct tgroup *old_group) {
         group->posix_timers[i] = (struct posix_timer) {};
     }
     group->doing_group_exit = false;
+    group->rusage = (struct rusage_) {}; // of threads that exited, which were the parent's
     group->children_rusage = (struct rusage_) {};
     {
         struct timespec _ts;

@@ -63,24 +63,21 @@ struct file_lock {
     struct list locks;
 };
 
+// The layout on 64-bit systems. There's no separate version for large files.
 struct flock_ {
     word_t type;
     word_t whence;
+    dword_t pad1;
     off_t_ start;
     off_t_ len;
     pid_t_ pid;
-} __attribute__((packed));
-struct flock32_ {
-    word_t type;
-    word_t whence;
-    dword_t start;
-    dword_t len;
-    pid_t_ pid;
-} __attribute__((packed));
+    dword_t pad2;
+};
+_Static_assert(sizeof(struct flock_) == 32, "struct flock");
 
-int fcntl_getlk(struct fd *fd, struct flock_ *flock);
-// cmd should be either F_SETLK or F_SETLKW
-int fcntl_setlk(struct fd *fd, struct flock_ *flock, bool block);
+// If ofd is true, the lock belongs to the fd (F_OFD_*) and not to the process
+int fcntl_getlk(struct fd *fd, struct flock_ *flock, bool ofd);
+int fcntl_setlk(struct fd *fd, struct flock_ *flock, bool block, bool ofd);
 
 // locks the inode internally
 void file_lock_remove_owned_by(struct fd *fd, void *owner);

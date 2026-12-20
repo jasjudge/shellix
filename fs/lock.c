@@ -137,7 +137,7 @@ static int file_lock_acquire(struct inode_data *inode, struct file_lock *request
 
 #define OFF_T_MAX ~(1l << (sizeof(off_t) * 8 - 1))
 
-static int file_lock_from_flock(struct fd *fd, struct flock_ *flock, struct file_lock *lock) {
+static int file_lock_from_flock(struct fd *fd, struct flock_ *flock, struct file_lock *lock, bool ofd) {
     off_t_ offset;
     switch (flock->whence) {
         case LSEEK_SET:
@@ -176,8 +176,10 @@ static int file_lock_from_flock(struct fd *fd, struct flock_ *flock, struct file
         lock->end = OFF_T_MAX;
     }
     lock->type = flock->type;
-    lock->owner = current->files;
-    lock->pid = current->pid;
+    if (lock->start < 0 || lock->end < lock->start)
+        return _EINVAL;
+    lock->owner = ofd ? (void *) fd : current->files;
+    lock->pid = ofd ? -1 : current->tgid;
     return 0;
 }
 
@@ -198,7 +200,9 @@ static int flock_from_file_lock(struct file_lock *lock, struct flock_ *flock) {
 // record lock on them through an inode, so a lock is always granted and
 // F_GETLK always finds none. (Dereferencing the NULL inode crashed the whole
 // app: sudo locks its terminal with F_SETLKW.)
-int fcntl_getlk(struct fd *fd, struct flock_ *flock) {
+int fcntl_getlk(struct fd *fd, struct flock_ *flock, bool ofd) {
+    if (ofd && flock->pid != 0)
+        return _EINVAL;
     if (flock->type != F_RDLCK_ && flock->type != F_WRLCK_)
         return _EINVAL;
     struct inode_data *inode = fd->inode;
@@ -209,7 +213,7 @@ int fcntl_getlk(struct fd *fd, struct flock_ *flock) {
     lock(&inode->lock);
 
     struct file_lock request;
-    int err = file_lock_from_flock(fd, flock, &request);
+    int err = file_lock_from_flock(fd, flock, &request, ofd);
     if (err < 0)
         goto out;
     struct file_lock *lock = file_lock_test(inode, &request);
@@ -223,7 +227,9 @@ out:
     return err;
 }
 
-int fcntl_setlk(struct fd *fd, struct flock_ *flock, bool blocking) {
+int fcntl_setlk(struct fd *fd, struct flock_ *flock, bool blocking, bool ofd) {
+    if (ofd && flock->pid != 0)
+        return _EINVAL;
     if (flock->type != F_RDLCK_ && flock->type != F_WRLCK_ && flock->type != F_UNLCK_)
         return _EINVAL;
     int fd_mode = fd_getflags(fd) & O_ACCMODE_;
@@ -238,7 +244,7 @@ int fcntl_setlk(struct fd *fd, struct flock_ *flock, bool blocking) {
     lock(&inode->lock);
 
     struct file_lock request;
-    int err = file_lock_from_flock(fd, flock, &request);
+    int err = file_lock_from_flock(fd, flock, &request, ofd);
     if (err < 0)
         goto out;
     while ((err = file_lock_acquire(inode, &request)) == _EAGAIN) {
@@ -260,8 +266,10 @@ void file_lock_remove_owned_by(struct fd *fd, void *owner) {
     lock(&inode->lock);
     struct file_lock *lock, *tmp;
     list_for_each_entry_safe(&inode->posix_locks, lock, tmp, locks) {
-        if (lock->owner == owner)
+        if (lock->owner == owner) {
             file_lock_delete(lock);
+            notify(&inode->posix_unlock);
+        }
     }
     unlock(&inode->lock);
 }
