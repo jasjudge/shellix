@@ -21,6 +21,7 @@ struct fakefs_db {
         sqlite3_stmt *path_link;
         sqlite3_stmt *path_unlink;
         sqlite3_stmt *path_rename;
+        sqlite3_stmt *path_has_children;
         sqlite3_stmt *path_from_inode;
         sqlite3_stmt *try_cleanup_inode;
         sqlite3_stmt *orphan_note;
@@ -59,6 +60,8 @@ void inode_read_stat_or_die(struct fakefs_db *fs, inode_t inode, struct shellix_
 void inode_write_stat(struct fakefs_db *fs, inode_t inode, struct shellix_stat *stat);
 
 void path_link(struct fakefs_db *fs, const char *src, const char *dst);
+// Ignores children with names longer than NAME_MAX, because those can't be used
+bool path_has_children(struct fakefs_db *fs, const char *path);
 inode_t path_unlink(struct fakefs_db *fs, const char *path);
 // Inside a write transaction: remember that `inode` may just have lost its
 // last path, so a crash before its cleanup is caught at the next mount.

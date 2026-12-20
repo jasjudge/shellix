@@ -227,6 +227,21 @@ void path_link(struct fakefs_db *fs, const char *src, const char *dst) {
     sqlite3_bind_int64(fs->stmt.path_link, 2, inode);
     db_exec_reset(fs, fs->stmt.path_link);
 }
+bool path_has_children(struct fakefs_db *fs, const char *path) {
+    // select 1 from paths where path >= ? [path plus /] and path < ? [path plus 0]
+    //  and length(path) <= ? [length of path plus / plus the longest name] limit 1
+    size_t len = strlen(path);
+    char extra[len + 1];
+    memcpy(extra, path, len);
+    extra[len] = '/';
+    sqlite3_bind_blob(fs->stmt.path_has_children, 1, extra, len + 1, SQLITE_TRANSIENT);
+    extra[len] = '0';
+    sqlite3_bind_blob(fs->stmt.path_has_children, 2, extra, len + 1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(fs->stmt.path_has_children, 3, len + 1 + 255);
+    bool exists = db_exec(fs, fs->stmt.path_has_children);
+    db_reset(fs, fs->stmt.path_has_children);
+    return exists;
+}
 inode_t path_unlink(struct fakefs_db *fs, const char *path) {
     inode_t inode = path_get_inode(fs, path);
     if (inode == 0)
@@ -407,6 +422,7 @@ int fake_db_init(struct fakefs_db *fs, const char *db_path, int root_fd) {
     PREPARE_OR_FAIL(path_unlink, "delete from paths where path = ?");
     PREPARE_OR_FAIL(path_rename, "update or replace paths set path = change_prefix(path, ?, ?) "
             "where (path >= ? and path < ?) or path = ?");
+    PREPARE_OR_FAIL(path_has_children, "select 1 from paths where path >= ? and path < ? and length(path) <= ? limit 1");
     PREPARE_OR_FAIL(path_from_inode, "select path from paths where inode = ?");
     PREPARE_OR_FAIL(try_cleanup_inode, "delete from stats where inode = ? and not exists (select 1 from paths where inode = stats.inode)");
     PREPARE_OR_FAIL(orphan_note, "insert or ignore into orphans (inode) values (?)");
@@ -441,6 +457,7 @@ int fake_db_deinit(struct fakefs_db *fs) {
         sqlite3_finalize(fs->stmt.path_link);
         sqlite3_finalize(fs->stmt.path_unlink);
         sqlite3_finalize(fs->stmt.path_rename);
+        sqlite3_finalize(fs->stmt.path_has_children);
         sqlite3_finalize(fs->stmt.path_from_inode);
         sqlite3_finalize(fs->stmt.try_cleanup_inode);
         sqlite3_finalize(fs->stmt.orphan_note);

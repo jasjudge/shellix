@@ -208,6 +208,10 @@ static int __path_normalize(const char *at_path, const char *path, char *out, in
         // copy up to a slash or null
         while (*p != '/' && *p != '\0' && --n > 0)
             *o++ = *p++;
+        // The host counts characters and not bytes, so it would allow some
+        // longer names, which readdir can't return.
+        if (o - c > NAME_MAX)
+            return _ENAMETOOLONG;
         // eat any slashes
         while (*p == '/')
             p++;

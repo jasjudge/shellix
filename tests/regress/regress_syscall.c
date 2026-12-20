@@ -764,6 +764,41 @@ static void test_file_locks(const char *file) {
     close(p[1]);
 }
 
+// ---------------------------------------------------------------------------
+// Some files stayed on the disk without being listed, so their directory looked
+// empty but couldn't be deleted.
+// ---------------------------------------------------------------------------
+static void test_hidden_files(const char *dir) {
+    section("files that aren't listed");
+    char sub[512], a[600], b[600], name[1024];
+    snprintf(sub, sizeof(sub), "%s/hidden", dir);
+    snprintf(a, sizeof(a), "%s/a", sub);
+    snprintf(b, sizeof(b), "%s/b", sub);
+    check(mkdir(sub, 0755) == 0, "mkdir");
+    int fd = open(a, O_CREAT | O_WRONLY, 0644);
+    close(fd);
+    check(link(a, b) == 0 && rename(a, b) == 0, "rename a file to its other name");
+    check(access(a, F_OK) == 0 && access(b, F_OK) == 0, "both names are still there");
+    check(rename(a, a) == 0 && access(a, F_OK) == 0, "rename a file to itself");
+    check(unlink(a) == 0 && unlink(b) == 0, "delete both");
+
+    // 128 times a letter of 2 bytes
+    int len = snprintf(name, sizeof(name), "%s/", sub);
+    for (int i = 0; i < 128; i++)
+        len += snprintf(name + len, sizeof(name) - len, "\xc3\xa9");
+    errno = 0;
+    check(open(name, O_CREAT | O_WRONLY, 0644) < 0 && errno == ENAMETOOLONG, "a name of 256 bytes -> ENAMETOOLONG");
+    name[len - 2] = 'x';
+    name[len - 1] = '\0';
+    fd = open(name, O_CREAT | O_WRONLY, 0644);
+    check(fd >= 0, "a name of 255 bytes works");
+    close(fd);
+    errno = 0;
+    check(rmdir(sub) < 0 && errno == ENOTEMPTY, "rmdir(directory with a file) -> ENOTEMPTY");
+    check(access(name, F_OK) == 0, "and the file is still there");
+    check(unlink(name) == 0 && rmdir(sub) == 0, "rmdir after deleting it");
+}
+
 int main(int argc, char **argv) {
     // Optional extra path to check stat/fstat on, e.g. a fakefs mount point.
     const char *extra_path = argc > 1 ? argv[1] : NULL;
@@ -798,6 +833,7 @@ int main(int argc, char **argv) {
     test_loadavg_and_devices();
     test_child_cpu_time();
     test_file_locks(file);
+    test_hidden_files(dir);
     test_waitpid_across_timeout();
     test_signal_still_interrupts();
     test_waitid_siginfo();

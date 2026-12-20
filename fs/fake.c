@@ -119,10 +119,41 @@ static int fakefs_unlink(struct mount *mount, const char *path) {
     return 0;
 }
 
+// Deletes files that nobody can see, but that keep a directory from being
+// deleted. Earlier versions left some behind: files that aren't in the database,
+// and files with names longer than NAME_MAX. Only call this inside a write
+// transaction, and if path_has_children says there's nothing else.
+static bool remove_unlisted_files(struct mount *mount, const char *path) {
+    int fd = openat(mount->root_fd, fix_path(path), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0)
+        return false;
+    DIR *dir = fdopendir(fd);
+    if (dir == NULL) {
+        close(fd);
+        return false;
+    }
+    bool removed = false;
+    struct dirent *entry;
+    while ((entry = readdir(dir)) != NULL) {
+        struct stat stat;
+        if (fstatat(fd, entry->d_name, &stat, AT_SYMLINK_NOFOLLOW) == 0 && S_ISREG(stat.st_mode) &&
+                unlinkat(fd, entry->d_name, 0) == 0) {
+            removed = true;
+            char file[MAX_PATH + sizeof(entry->d_name) + 1];
+            snprintf(file, sizeof(file), "%s/%s", path, entry->d_name);
+            path_unlink(&mount->fakefs, file);
+        }
+    }
+    closedir(dir);
+    return removed;
+}
+
 static int fakefs_rmdir(struct mount *mount, const char *path) {
     struct fakefs_db *fs = &mount->fakefs;
     db_begin_write(fs);
     int err = realfs.rmdir(mount, path);
+    while (err == _ENOTEMPTY && !path_has_children(fs, path) && remove_unlisted_files(mount, path))
+        err = realfs.rmdir(mount, path);
     if (err < 0) {
         db_rollback(fs);
         return err;
@@ -140,12 +171,17 @@ static int fakefs_rename(struct mount *mount, const char *src, const char *dst) 
     // paths row, so the inode dst pointed at loses its last path. Give it
     // the treatment unlink gives — cleanup now if closed, at last close if
     // open — instead of relying on the (now removed) unconditional cleanup
-    // at every close, which only ever caught the open case anyway. A rename
-    // onto a hard link of itself keeps the path and is left alone.
+    // at every close, which only ever caught the open case anyway.
     inode_t replaced_ino = path_get_inode(fs, dst);
     inode_t src_ino = path_get_inode(fs, src);
+    // Renaming a file to another name of the same file does nothing, so both
+    // names have to stay in the database too.
+    if (src_ino != 0 && replaced_ino == src_ino) {
+        db_rollback(fs);
+        return 0;
+    }
     path_rename(fs, src, dst);
-    if (replaced_ino != 0 && replaced_ino != src_ino)
+    if (replaced_ino != 0)
         inode_note_orphan(fs, replaced_ino);
     int err = realfs.rename(mount, src, dst);
     if (err < 0) {
@@ -153,7 +189,7 @@ static int fakefs_rename(struct mount *mount, const char *src, const char *dst) 
         return err;
     }
     db_commit(fs);
-    if (replaced_ino != 0 && replaced_ino != src_ino)
+    if (replaced_ino != 0)
         inode_check_orphaned(mount, replaced_ino);
     return 0;
 }
