@@ -505,6 +505,38 @@ static void test_posix_timer_sigev_signal(void) {
     sigaction(SIGALRM, &old, NULL);
 }
 
+// ---------------------------------------------------------------------------
+// unlink() on a directory returned Darwin's EPERM instead of Linux's EISDIR.
+// Programs that try unlink() first and use rmdir() after EISDIR gave up, for
+// example installers that clean up a folder: "EPERM: operation not permitted, rm".
+// ---------------------------------------------------------------------------
+static void test_unlink_directory(const char *dir) {
+    section("unlink() on a directory");
+
+    char sub[512], link[512], file[512];
+    snprintf(sub, sizeof(sub), "%s/unlink_dir", dir);
+    snprintf(link, sizeof(link), "%s/unlink_link", dir);
+    snprintf(file, sizeof(file), "%s/unlink_dir/file", dir);
+    check(mkdir(sub, 0755) == 0, "mkdir");
+
+    errno = 0;
+    check(unlink(sub) < 0 && errno == EISDIR, "unlink(empty directory) -> EISDIR");
+
+    int fd = open(file, O_CREAT | O_WRONLY, 0644);
+    if (fd >= 0)
+        close(fd);
+    errno = 0;
+    check(unlinkat(AT_FDCWD, sub, 0) < 0 && errno == EISDIR, "unlinkat(directory with a file) -> EISDIR");
+    check(access(file, F_OK) == 0, "the directory and its file are still there");
+
+    // Only the link goes, not the directory it points to
+    check(symlink(sub, link) == 0 && unlink(link) == 0, "unlink(symlink to a directory) succeeds");
+    check(unlink(file) == 0, "unlink(file) succeeds");
+    errno = 0;
+    check(unlink(file) < 0 && errno == ENOENT, "unlink(missing file) -> ENOENT");
+    check(rmdir(sub) == 0, "rmdir(directory) succeeds");
+}
+
 int main(int argc, char **argv) {
     // Optional extra path to check stat/fstat on, e.g. a fakefs mount point.
     const char *extra_path = argc > 1 ? argv[1] : NULL;
@@ -533,6 +565,7 @@ int main(int argc, char **argv) {
     test_stat_fstat_agreement(file);
     if (extra_path != NULL)
         test_stat_fstat_agreement(extra_path);
+    test_unlink_directory(dir);
     test_waitpid_across_timeout();
     test_signal_still_interrupts();
     test_waitid_siginfo();

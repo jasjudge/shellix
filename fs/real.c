@@ -445,8 +445,14 @@ int realfs_link(struct mount *mount, const char *src, const char *dst) {
 
 int realfs_unlink(struct mount *mount, const char *path) {
     int res = unlinkat(mount->root_fd, fix_path(path), 0);
-    if (res < 0)
-        return errno_map();
+    if (res < 0) {
+        // For a directory, Darwin says EPERM and Linux says EISDIR. Programs check for EISDIR to know to use rmdir.
+        int err = errno_map();
+        struct stat st;
+        if (err == _EPERM && fstatat(mount->root_fd, fix_path(path), &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(st.st_mode))
+            return _EISDIR;
+        return err;
+    }
     return res;
 }
 
