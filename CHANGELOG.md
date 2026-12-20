@@ -8,7 +8,7 @@ Changes made in this fork by [jasjudge](https://github.com/jasjudge), compared t
 - Connecting to a unix socket returns right away, like on Linux. It waited until the other side accepted the connection, and nothing could stop it, not even `kill -9`. Programs that connect to themselves froze, and so did ones that connect a datagram socket.
 - Shellix doesn't crash anymore when a background program ends after the shell that started it, for example one started with `&` before leaving the shell. Programs get `SIGHUP` when their terminal is closed, or when the shell ends while they're in the foreground.
 - Shellix doesn't crash anymore after programs have used about 1000 unix sockets. The name of the real socket didn't fit in its buffer.
-- Swiping in programs that use the whole screen doesn't lag behind anymore. One line is sent at a time, and the next one when the program has drawn it.
+- Swiping in programs that use the whole screen doesn't lag behind anymore. New output is drawn while a finger is on the screen, instead of only after it's lifted, and a swipe doesn't send more lines than the program can draw.
 - `getrusage` fills in all its numbers, at the right size.
 - Many more files in `/proc`: `status`, `environ`, `limits`, `mounts`, `mountinfo`, `comm`, `fdinfo`, `root`, `cgroup` and `oom_score_adj` for each process, `/proc/filesystems`, `/proc/sys` (system name, host name, limits, random ids) and `/proc/net/tcp`, `tcp6`, `udp`, `udp6` and `unix`, so `netstat` shows the connections of programs in Shellix.
 - `SOCK_SEQPACKET` sockets from `socketpair` keep messages apart. Two messages sent quickly arrived as one, so a program could wait forever for the second.

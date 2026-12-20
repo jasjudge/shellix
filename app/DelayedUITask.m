@@ -31,7 +31,8 @@
             self.timer = nil;
             ((void (*)(id, SEL)) [self.target methodForSelector:self.action])(self.target, self.action);
         }];
-        [NSRunLoop.mainRunLoop addTimer:self.timer forMode:NSDefaultRunLoopMode];
+        // The default mode is paused while a finger is scrolling, and then nothing would be drawn until it's lifted
+        [NSRunLoop.mainRunLoop addTimer:self.timer forMode:NSRunLoopCommonModes];
     }
 }
 

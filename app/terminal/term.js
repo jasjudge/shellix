@@ -235,10 +235,10 @@ exports.resendScrollMode = () => {
 // Scroll up by this many pixels (or down, if it's negative), at this position. Programs get mouse wheel events if they
 // asked for them, and arrow keys otherwise, like in other terminals.
 //
-// A swipe asks for more lines than some programs can draw. So only one is sent at a time, and the next one when the
-// program has drawn something, or after a moment if it doesn't. The rest wait, but not many of them, so scrolling ends
-// soon after the swipe does.
-const MAX_WAITING_LINES = 10;
+// A swipe asks for more lines than some programs can draw one by one. So some are sent, and more when the program has
+// drawn something, or after a moment if it doesn't. The rest wait, but not many of them, so scrolling ends soon after the
+// swipe does. Some programs scroll further when many wheel events arrive at once, so at most 3 are sent together.
+const MAX_WAITING_LINES = 20;
 let unsentScroll = 0;
 let waitingLines = 0;
 let scrollPosition = null;
@@ -263,11 +263,13 @@ function sendScroll() {
     if (waitingLines == 0)
         return;
     const up = waitingLines > 0;
-    waitingLines -= up ? 1 : -1;
+    const wheel = reportsWheel();
+    const count = wheel ? Math.min(Math.ceil(Math.abs(waitingLines) / 3), 3) : Math.abs(waitingLines);
+    waitingLines -= up ? count : -count;
     scrollTimer = setTimeout(sendScroll, 100);
-    if (!reportsWheel()) {
+    if (!wheel) {
         const start = term.keyboard.applicationCursor ? '\x1bO' : '\x1b[';
-        native.sendInput(start + (up ? 'A' : 'B'));
+        native.sendInput((start + (up ? 'A' : 'B')).repeat(count));
         return;
     }
     const {width, height} = term.scrollPort_.characterSize;
@@ -284,7 +286,7 @@ function sendScroll() {
     const input = collectedInput;
     collectedInput = null;
     if (input != '')
-        native.sendInput(input);
+        native.sendInput(input.repeat(count));
 }
 
 exports.updateStyle = ({foregroundColor, backgroundColor, fontFamily, fontSize, colorPaletteOverrides, blinkCursor, cursorShape}) => {
