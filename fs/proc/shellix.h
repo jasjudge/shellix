@@ -23,6 +23,9 @@ extern void (*proc_shellix_keepalive_describe)(char *buf, size_t size);
 // files to a new folder on the host and calls this with it, to show the share sheet. Returns 0,
 // or -1 when the app isn't on screen. The app deletes the folder when the sheet closes.
 extern int (*proc_shellix_share)(const char *host_dir);
+// For /proc/ish/open, set by the app (app/Share.m). Opens a link, if the app is on screen. Returns 0,
+// or -1 if it isn't a link.
+extern int (*proc_shellix_open)(const char *link);
 // For /proc/ish/clipboard, /proc/ish/clipboard.png, .jpg and so on, set by the app (app/PasteboardDevice.m).
 // has_image and has_text don't read the clipboard, so iOS doesn't ask the user. read_file reads a part of
 // what's on the clipboard as this kind of file, and returns how much it read, or -1 if there's no such thing.

@@ -16,6 +16,7 @@ Changes made in this fork by [jasjudge](https://github.com/jasjudge), compared t
 - Servers and other programs that run in the background aren't ended anymore after waiting for 60 seconds with nothing to do. Their sockets also stayed open without answering, so whatever connected to them waited forever.
 - Each filesystem has its own iOS folders that were mounted with `mount -t ios`. They used to be mounted again in every filesystem, even where the folder for them didn't exist.
 - A mount inside another mount shows its own files. The files of the outer one were used instead, if that was used just before.
+- Added the `open` command, like `open https://example.com`, which opens a link in Safari or the app it belongs to. It only works while Shellix is on screen. See `/proc/ish/open`.
 - `rmdir` doesn't delete the folder that a link points to anymore, and refuses `folder/.`.
 - `fallocate` can keep the size of a file, and clear a part of it (`FALLOC_FL_PUNCH_HOLE` and `FALLOC_FL_ZERO_RANGE`). It ignored what it was asked for, and could make the file bigger instead.
 - Temporary files without a name (`O_TMPFILE`) work, and can get a name later with `linkat`.

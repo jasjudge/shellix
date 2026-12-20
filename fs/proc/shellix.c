@@ -27,6 +27,7 @@ char *(*get_documents_directory)(void);
 int (*proc_shellix_keepalive_control)(const char *data, size_t size);
 void (*proc_shellix_keepalive_describe)(char *buf, size_t size);
 int (*proc_shellix_share)(const char *host_dir);
+int (*proc_shellix_open)(const char *link);
 bool (*proc_shellix_clipboard_has_image)(void);
 bool (*proc_shellix_clipboard_has_text)(void);
 ssize_t (*proc_shellix_clipboard_read_file)(const char *extension, char *buf, size_t size, off_t off);
@@ -362,6 +363,33 @@ static ssize_t proc_shellix_write_report(struct proc_entry *UNUSED(entry), struc
     return (ssize_t) data->size;
 }
 
+static int proc_shellix_show_open(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+    proc_printf(buf, "Write a link here to open it in Safari or another app. The open command does this.\n");
+    return 0;
+}
+
+static ssize_t proc_shellix_write_open(struct proc_entry *UNUSED(entry), struct proc_data *data, off_t UNUSED(off)) {
+    if (proc_shellix_open == NULL)
+        return _ENOTSUP;
+    char link[8192];
+    size_t len = data->size;
+    while (len > 0 && data->data[len - 1] == '\n')
+        len--;
+    if (len >= sizeof(link))
+        return _ENAMETOOLONG;
+    memcpy(link, data->data, len);
+    link[len] = '\0';
+    // A link starts with what kind it is, like https:
+    size_t kind = strspn(link, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+.-");
+    if (kind == 0 || link[kind] != ':' || link[kind + 1] == '\0')
+        return _EINVAL;
+    for (size_t i = 0; i < len; i++) {
+        if ((unsigned char) link[i] <= ' ' || link[i] == 0x7f)
+            return _EINVAL;
+    }
+    return proc_shellix_open(link) == 0 ? (ssize_t) data->size : _EINVAL;
+}
+
 struct proc_children proc_shellix_children = PROC_CHILDREN({
     {"clipboard", .show = proc_shellix_show_clipboard},
     {"clipboard.gif", .pread = proc_shellix_pread_clipboard_file},
@@ -377,6 +405,7 @@ struct proc_children proc_shellix_children = PROC_CHILDREN({
     {"jit", .show = proc_shellix_show_jit, .pwrite = proc_shellix_write_jit},
 #endif
     {"keepalive", .show = proc_shellix_show_keepalive, .pwrite = proc_shellix_write_keepalive},
+    {"open", .show = proc_shellix_show_open, .pwrite = proc_shellix_write_open},
     {"poll_spin", .show = proc_shellix_show_poll_spin, .pwrite = proc_shellix_write_poll_spin},
     {"report", .show = proc_shellix_show_report, .pwrite = proc_shellix_write_report},
     {"share", .show = proc_shellix_show_share, .pwrite = proc_shellix_write_share},

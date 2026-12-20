@@ -171,6 +171,19 @@ static const char *share_script =
     "    exit 1\n"
     "fi\n";
 
+static const char open_script[] =
+    "#!/bin/sh\n"
+    "# open LINK: opens a link in Safari, or in the app it belongs to. Added by Shellix (see /proc/ish/open).\n"
+    "if [ $# -ne 1 ] || [ \"$1\" = -h ] || [ \"$1\" = --help ]; then\n"
+    "    echo 'usage: open LINK' >&2\n"
+    "    echo 'Opens a link, like https://example.com, in Safari or the app it belongs to.' >&2\n"
+    "    [ $# -ne 1 ] && exit 2 || exit 0\n"
+    "fi\n"
+    "if ! printf '%s' \"$1\" 2>/dev/null > /proc/ish/open; then\n"
+    "    echo \"open: $1 could not be opened; a link looks like https://example.com\" >&2\n"
+    "    exit 1\n"
+    "fi\n";
+
 static const char xclip_script[] =
     "#!/bin/sh\n"
     "# Added by Shellix. Works like xclip, but with the clipboard of iOS, for programs that use xclip to\n"
@@ -220,6 +233,7 @@ static void FsInstallCommands(void) {
     install_command_replacing("/bin/la", la_script, la_script_1);
     install_command("/bin/keepalive", keepalive_script);
     install_command("/bin/share", share_script);
+    install_command("/bin/open", open_script);
     install_command("/bin/xclip", xclip_script);
 }
 

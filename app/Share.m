@@ -42,6 +42,21 @@ static int share(const char *hostDir) {
     return 0;
 }
 
+// Runs on the thread of the program that wrote to /proc/ish/open, and doesn't wait for the main thread either
+static int openLink(const char *link) {
+    NSString *string = [NSString stringWithUTF8String:link];
+    NSURL *url = string == nil ? nil : [NSURL URLWithString:string];
+    if (url == nil)
+        return -1;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        // Programs in the background can't switch to another app
+        if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive)
+            [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
+    });
+    return 0;
+}
+
 void ShareInstall(void) {
     proc_shellix_share = share;
+    proc_shellix_open = openLink;
 }
