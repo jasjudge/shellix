@@ -1413,6 +1413,179 @@ static void test_nested_mounts(void) {
     rmdir("/tmp/regress_mnt");
 }
 
+#ifndef FALLOC_FL_ZERO_RANGE
+#define FALLOC_FL_ZERO_RANGE 16
+#endif
+
+static int dir_entries(const char *path) {
+    DIR *dir = opendir(path);
+    int n = 0;
+    while (dir != NULL && readdir(dir) != NULL)
+        n++;
+    if (dir != NULL)
+        closedir(dir);
+    return n - 2;
+}
+
+static void test_rmdir(void) {
+    section("rmdir");
+    mkdir("/tmp/regress_rm", 0755);
+    symlink("regress_rm", "/tmp/regress_rml");
+    struct stat st;
+    check(rmdir("/tmp/regress_rml") < 0 && errno == ENOTDIR, "a link to a directory is refused");
+    check(rmdir("/tmp/regress_rm/.") < 0 && errno == EINVAL, "dir/. is refused");
+    check(rmdir("/tmp/regress_rm/..") < 0 && errno == ENOTEMPTY, "dir/.. is refused");
+    check(stat("/tmp/regress_rm", &st) == 0 && lstat("/tmp/regress_rml", &st) == 0, "nothing was deleted");
+    mkdir("/tmp/regress_rml/in", 0755);
+    check(rmdir("/tmp/regress_rml/in/") == 0, "a directory inside the link's directory, with a slash");
+    unlink("/tmp/regress_rml");
+    check(rmdir("/tmp/regress_rm") == 0, "the directory itself");
+}
+
+static bool only_zeros_in(int fd, int size, int from, int to) {
+    static char buf[200000];
+    if (pread(fd, buf, sizeof(buf), 0) != size)
+        return false;
+    for (int i = 0; i < size; i++)
+        if (buf[i] != (i >= from && i < to ? 0 : 'x'))
+            return false;
+    return true;
+}
+static void test_fallocate(void) {
+    section("fallocate");
+    static char xs[100000];
+    memset(xs, 'x', sizeof(xs));
+    int fd = open("/tmp/regress_fa", O_CREAT | O_TRUNC | O_RDWR, 0644);
+    struct stat st;
+    (void) !write(fd, xs, sizeof(xs));
+    check(fallocate(fd, FALLOC_FL_KEEP_SIZE, 0, 500000) == 0 && fstat(fd, &st) == 0 && st.st_size == 100000, "KEEP_SIZE keeps the size");
+    check(fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, 5000, 60001) == 0 && only_zeros_in(fd, 100000, 5000, 65001), "PUNCH_HOLE clears only that part");
+    check(fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, 100000, 50000) == 0 && fstat(fd, &st) == 0 && st.st_size == 100000, "a hole after the end does nothing");
+    pwrite(fd, xs, sizeof(xs), 0);
+    check(fallocate(fd, FALLOC_FL_ZERO_RANGE, 99990, 20) == 0 && only_zeros_in(fd, 100010, 99990, 100010), "ZERO_RANGE clears and makes it bigger");
+    check(fallocate(fd, 0, 0, 120000) == 0 && only_zeros_in(fd, 120000, 99990, 120000), "without a mode it gets bigger");
+    check(fallocate(fd, 0, -1, 10) < 0 && errno == EINVAL && fallocate(fd, 0, 0, 0) < 0 && errno == EINVAL, "bad sizes");
+    check(fallocate(fd, 8, 0, 4096) < 0 && errno == EOPNOTSUPP, "modes that don't work say so");
+    close(fd);
+    fd = open("/tmp/regress_fa", O_RDONLY);
+    check(fallocate(fd, 0, 0, 500000) < 0 && errno == EBADF, "not on a file that's open for reading");
+    close(fd);
+    unlink("/tmp/regress_fa");
+    int p[2];
+    (void) !pipe(p);
+    check(fallocate(p[1], 0, 0, 10) < 0 && errno == ESPIPE, "not on a pipe");
+    close(p[0]);
+    close(p[1]);
+}
+
+static void test_tmpfile(const char *dir) {
+    section("O_TMPFILE");
+    char name[100], proc[64], buf[32] = {0};
+    mkdir(dir, 0755);
+    snprintf(name, sizeof(name), "%s/name", dir);
+    struct stat st, st2;
+    umask(022);
+    int fd = open(dir, O_TMPFILE | O_RDWR, 0666);
+    if (fd < 0) {
+        check(0, "open");
+        return;
+    }
+    check(fstat(fd, &st) == 0 && st.st_nlink == 0 && (st.st_mode & 07777) == 0644 && dir_entries(dir) == 0, "it has no name, and the right mode");
+    (void) !write(fd, "hello", 5);
+    snprintf(proc, sizeof(proc), "/proc/self/fd/%d", fd);
+    check(linkat(AT_FDCWD, proc, AT_FDCWD, name, AT_SYMLINK_FOLLOW) == 0, "give it a name");
+    check(stat(name, &st) == 0 && fstat(fd, &st2) == 0 && st.st_ino == st2.st_ino && st2.st_nlink == 1 && st.st_size == 5 && (st.st_mode & 07777) == 0644, "it's the same file");
+    (void) !write(fd, " there", 6);
+    int again = open(name, O_RDWR);
+    check(read(again, buf, sizeof(buf)) == 11 && strcmp(buf, "hello there") == 0, "later writes are in it too");
+    pwrite(again, "J", 1, 0);
+    check(pread(fd, buf, 1, 0) == 1 && buf[0] == 'J', "in both directions");
+    close(again);
+    char second[110];
+    snprintf(second, sizeof(second), "%s2", name);
+    check(linkat(fd, "", AT_FDCWD, second, AT_EMPTY_PATH) == 0 && fstat(fd, &st) == 0 && st.st_nlink == 2, "a second name");
+    close(fd);
+    check(stat(name, &st) == 0 && st.st_size == 11, "it's still there after closing");
+
+    fd = open(dir, O_TMPFILE | O_WRONLY | O_APPEND, 0400);
+    check(write(fd, "ab", 2) == 2 && read(fd, buf, 1) < 0 && errno == EBADF, "only for writing");
+    check(linkat(fd, "", AT_FDCWD, name, AT_EMPTY_PATH) < 0 && errno == EEXIST, "doesn't replace a file");
+    unlink(name);
+    check(linkat(fd, "", AT_FDCWD, name, AT_EMPTY_PATH) == 0 && write(fd, "c", 1) == 1, "that can get a name too");
+    close(fd);
+    check(stat(name, &st) == 0 && st.st_size == 3 && (st.st_mode & 07777) == 0400, "with its mode and all of its data");
+    unlink(name);
+
+    fd = open(dir, O_TMPFILE | O_RDWR | O_EXCL, 0600);
+    check(linkat(fd, "", AT_FDCWD, name, AT_EMPTY_PATH) < 0 && errno == ENOENT, "O_EXCL means never a name");
+    close(fd);
+    check(open(dir, O_TMPFILE | O_RDONLY, 0600) < 0 && errno == EINVAL, "reading only makes no sense");
+    check(open(second, O_TMPFILE | O_RDWR, 0600) < 0 && errno == ENOTDIR, "only in a directory");
+    unlink(second);
+    check(rmdir(dir) == 0, "nothing is left over");
+}
+
+static volatile sig_atomic_t chld_count;
+static void count_chld(int sig) { (void) sig; chld_count++; }
+static void test_continue(void) {
+    section("stopping and continuing");
+    struct sigaction action = {.sa_handler = count_chld, .sa_flags = SA_RESTART | SA_NOCLDSTOP}, old;
+    sigaction(SIGCHLD, &action, &old);
+    chld_count = 0;
+    pid_t pid = fork();
+    if (pid == 0)
+        for (;;)
+            pause();
+    int status;
+    siginfo_t info = {0};
+    check(waitpid(pid, &status, WNOHANG | WCONTINUED | WUNTRACED) == 0, "nothing yet");
+    kill(pid, SIGSTOP);
+    check(waitid(P_PID, pid, &info, WSTOPPED | WNOWAIT) == 0 && info.si_code == CLD_STOPPED, "stopped, only looking");
+    check(waitpid(pid, &status, WUNTRACED) == pid && WIFSTOPPED(status) && WSTOPSIG(status) == SIGSTOP, "stopped");
+    kill(pid, SIGCONT);
+    check(waitpid(pid, &status, WCONTINUED) == pid && WIFCONTINUED(status), "continued");
+    check(waitpid(pid, &status, WNOHANG | WCONTINUED) == 0, "only once");
+    kill(pid, SIGCONT);
+    check(waitpid(pid, &status, WNOHANG | WCONTINUED) == 0, "not if it wasn't stopped");
+    check(chld_count == 0, "SA_NOCLDSTOP: no SIGCHLD for those");
+    kill(pid, SIGSTOP);
+    waitpid(pid, &status, WUNTRACED);
+    kill(pid, SIGKILL);
+    check(waitpid(pid, &status, WCONTINUED) == pid && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL, "killed while stopped");
+    sigaction(SIGCHLD, &old, NULL);
+}
+
+static void test_big_datagrams(void) {
+    section("big messages between programs");
+    static char buf[100000];
+    int sv[2];
+    socketpair(AF_UNIX, SOCK_DGRAM, 0, sv);
+    check(send(sv[0], buf, 60000, 0) == 60000 && recv(sv[1], buf, sizeof(buf), 0) == 60000, "60000 bytes in a pair");
+    int n = 0;
+    while (n < 1000 && send(sv[0], buf, 50000, MSG_DONTWAIT) == 50000)
+        n++;
+    check(n > 0 && n < 1000 && errno == EAGAIN, "a full queue says to try again");
+    pid_t pid = fork();
+    if (pid == 0) {
+        nap(0.1);
+        for (int i = 0; i < n + 1; i++)
+            recv(sv[1], buf, sizeof(buf), 0);
+        _exit(0);
+    }
+    check(send(sv[0], buf, 50000, 0) == 50000, "or waits until there's room");
+    waitpid(pid, NULL, 0);
+    close(sv[0]);
+    close(sv[1]);
+    struct sockaddr_un addr = {.sun_family = AF_UNIX, .sun_path = "/tmp/regress_dgram"};
+    unlink(addr.sun_path);
+    int a = socket(AF_UNIX, SOCK_DGRAM, 0), b = socket(AF_UNIX, SOCK_DGRAM, 0);
+    bind(a, (void *) &addr, sizeof(addr));
+    check(sendto(b, buf, 60000, 0, (void *) &addr, sizeof(addr)) == 60000 && recv(a, buf, sizeof(buf), 0) == 60000, "60000 bytes to a name");
+    close(a);
+    close(b);
+    unlink(addr.sun_path);
+}
+
 int main(int argc, char **argv) {
     // Optional extra path to check stat/fstat on, e.g. a fakefs mount point.
     const char *extra_path = argc > 1 ? argv[1] : NULL;
@@ -1462,6 +1635,17 @@ int main(int argc, char **argv) {
     test_reopen_and_ctime();
     test_dead_socket();
     test_nested_mounts();
+    test_rmdir();
+    test_fallocate();
+    test_tmpfile("/tmp/regress_tmpfile");
+    mkdir("/tmp/regress_tmpfs", 0755);
+    if (mount("none", "/tmp/regress_tmpfs", "tmpfs", 0, NULL) == 0) {
+        test_tmpfile("/tmp/regress_tmpfs/dir");
+        check(umount("/tmp/regress_tmpfs") == 0, "unmount the tmpfs");
+    }
+    rmdir("/tmp/regress_tmpfs");
+    test_continue();
+    test_big_datagrams();
     test_waitpid_across_timeout();
     test_signal_still_interrupts();
     test_waitid_siginfo();

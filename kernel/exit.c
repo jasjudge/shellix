@@ -615,21 +615,34 @@ static bool reap_if_zombie(struct task *task, struct siginfo_ *info_out, struct 
     return true;
 }
 
-static bool notify_if_stopped(struct task *task, struct siginfo_ *info_out) {
+static bool notify_if_stopped(struct task *task, struct siginfo_ *info_out, int options) {
     lock(&task->group->lock);
     bool stopped = task->group->stopped;
     unlock(&task->group->lock);
     if (!stopped || task->group->group_exit_code == 0)
         return false;
     dword_t exit_code = task->group->group_exit_code;
-    task->group->group_exit_code = 0;
+    if (!(options & WNOWAIT_))
+        task->group->group_exit_code = 0;
     info_out->child.status = exit_code;
     return true;
 }
 
+static bool notify_if_continued(struct task *task, struct siginfo_ *info_out, int options) {
+    lock(&task->group->lock);
+    bool continued = task->group->continued && !task->zombie;
+    if (continued && !(options & WNOWAIT_))
+        task->group->continued = false;
+    unlock(&task->group->lock);
+    if (continued)
+        info_out->child.status = 0xffff;
+    return continued;
+}
+
 static bool reap_if_needed(struct task *task, struct siginfo_ *info_out, struct rusage_ *rusage_out, int options) {
     assert(task_is_leader(task));
-    if ((options & WUNTRACED_ && notify_if_stopped(task, info_out)) ||
+    if ((options & WUNTRACED_ && notify_if_stopped(task, info_out, options)) ||
+        (options & WCONTINUED_ && notify_if_continued(task, info_out, options)) ||
         (options & WEXITED_ && reap_if_zombie(task, info_out, rusage_out, options))) {
         info_out->sig = SIGCHLD_;
         return true;
@@ -830,9 +843,7 @@ static void waitid_decode_status(struct siginfo_ *info) {
         info->code = CLD_STOPPED_;
         info->child.status = (status >> 8) & 0xff;
     } else if (status == 0xffff) {
-        // continued: WIFCONTINUED. Nothing produces this yet (SIGCONT does not
-        // set group_exit_code), but decode it so the case is not silently
-        // misreported as an exit if WCONTINUED support lands.
+        // continued: WIFCONTINUED
         info->code = CLD_CONTINUED_;
         info->child.status = SIGCONT_;
     } else if ((status & 0x7f) != 0) {

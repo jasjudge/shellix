@@ -9,6 +9,9 @@
 #include <unistd.h>
 #include <dirent.h>
 #include <errno.h>
+#ifdef __APPLE__
+#include <sys/clonefile.h>
+#endif
 #include "util/signpost.h"
 
 #include "debug.h"
@@ -104,6 +107,46 @@ static int fakefs_link(struct mount *mount, const char *src, const char *dst) {
     db_commit(fs);
     return 0;
 }
+
+#ifdef __APPLE__
+// The host can't give a deleted file a name again, so this makes a copy that shares its data, and the open file becomes
+// the copy. Programs can't tell, because the inode number comes from the database.
+static int fakefs_link_fd(struct fd *fd, const char *dst) {
+    struct mount *mount = fd->mount;
+    struct fakefs_db *fs = &mount->fakefs;
+    db_begin_write(fs);
+    int err = _EEXIST;
+    if (path_get_inode(fs, dst) != 0)
+        goto fail;
+    if (fclonefileat(fd->real_fd, mount->root_fd, fix_path(dst), 0) < 0) {
+        err = errno_map();
+        goto fail;
+    }
+    int copy = openat(mount->root_fd, fix_path(dst), O_RDWR | O_NOFOLLOW | O_CLOEXEC);
+    int flags = fcntl(fd->real_fd, F_GETFL);
+    off_t offset = lseek(fd->real_fd, 0, SEEK_CUR);
+    if (copy < 0 || flags < 0 || offset < 0 || fcntl(copy, F_SETFL, flags) < 0 || lseek(copy, offset, SEEK_SET) < 0 ||
+            dup2(copy, fd->real_fd) < 0) {
+        err = errno_map();
+        if (copy >= 0)
+            close(copy);
+        unlinkat(mount->root_fd, fix_path(dst), 0);
+        goto fail;
+    }
+    close(copy);
+    fcntl(fd->real_fd, F_SETFD, FD_CLOEXEC);
+    path_link_inode(fs, fd->fake_inode, dst);
+    inode_clear_orphan(fs, fd->fake_inode);
+    db_commit(fs);
+    return 0;
+
+fail:
+    db_rollback(fs);
+    return err;
+}
+#else
+#define fakefs_link_fd NULL
+#endif
 
 static int fakefs_unlink(struct mount *mount, const char *path) {
     struct fakefs_db *fs = &mount->fakefs;
@@ -529,6 +572,7 @@ const struct fs_ops fakefs = {
     .open = fakefs_open,
     .readlink = fakefs_readlink,
     .link = fakefs_link,
+    .link_fd = fakefs_link_fd,
     .unlink = fakefs_unlink,
     .rename = fakefs_rename,
     .symlink = fakefs_symlink,
@@ -560,6 +604,7 @@ const struct fs_ops tmpfs = {
     .open = fakefs_open,
     .readlink = fakefs_readlink,
     .link = fakefs_link,
+    .link_fd = fakefs_link_fd,
     .unlink = fakefs_unlink,
     .rename = fakefs_rename,
     .symlink = fakefs_symlink,

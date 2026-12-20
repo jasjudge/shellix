@@ -208,6 +208,8 @@ struct tgroup {
     struct list pgroup;
 
     bool stopped;
+    bool continued; // and no parent has waited for that yet
+    bool tell_continued; // the parent has to be told
     cond_t stopped_cond;
 
     struct tty *tty;

@@ -322,6 +322,7 @@ static struct list pending_connects = LIST_INITIALIZER(pending_connects);
 static uint64_t last_connect_id = 0;
 
 static void fill_cred(struct ucred_ *cred);
+static void allow_big_messages(int real_fd);
 
 static void unix_connect_begin(struct fd *sock) {
     lock(&peer_lock);
@@ -429,6 +430,8 @@ int_t sys_socket(dword_t domain, dword_t type, dword_t protocol) {
     }
 #endif
 
+    if (domain == AF_LOCAL_ && real_type == SOCK_DGRAM)
+        allow_big_messages(sock);
     return sock_fd_create(sock, domain, type, protocol);
 }
 
@@ -1000,13 +1003,9 @@ int_t sys_socketpair(dword_t domain, dword_t type, dword_t protocol, addr_t sock
     int err = socketpair(real_domain, real_type, protocol, sockets);
     if (err < 0)
         return errno_map();
-    if (packets) {
-        // The host allows 2048 bytes in a message and 4096 in the queue
-        int send_size = 212992, recv_size = send_size * 2; // what Linux has for sending
-        for (int i = 0; i < 2; i++) {
-            setsockopt(sockets[i], SOL_SOCKET, SO_SNDBUF, &send_size, sizeof(send_size));
-            setsockopt(sockets[i], SOL_SOCKET, SO_RCVBUF, &recv_size, sizeof(recv_size));
-        }
+    if (domain == AF_LOCAL_ && real_type == SOCK_DGRAM) {
+        allow_big_messages(sockets[0]);
+        allow_big_messages(sockets[1]);
     }
 
     // [T-shellix-host-fd-double-close] Each host end is closed exactly once: by
@@ -1115,11 +1114,23 @@ static int sock_check_send(struct fd *sock, int flags) {
 // Call this after sending something failed, with errno still set. If the queue of
 // the other end is full, the host says ENOBUFS right away. Returns 0 after
 // waiting a bit, to try again, or an error.
+// The host only allows 2048 bytes in a message and 4096 in the queue
+static void allow_big_messages(int real_fd) {
+    int send_size = 212992, recv_size = send_size * 2; // what Linux has for sending
+    setsockopt(real_fd, SOL_SOCKET, SO_SNDBUF, &send_size, sizeof(send_size));
+    setsockopt(real_fd, SOL_SOCKET, SO_RCVBUF, &recv_size, sizeof(recv_size));
+}
+
+static bool sock_is_unix_dgram(struct fd *sock) {
+    return sock->socket.domain == AF_LOCAL_ && sock->socket.type == SOCK_DGRAM_;
+}
+
 static int sock_send_failed(struct fd *sock, int flags) {
     // The file is there (sockaddr_read checked), but the program that made it is gone
     if (errno == ENOENT && sock->socket.domain == AF_LOCAL_)
         return _ECONNREFUSED;
-    if (!sock_is_seqpacket(sock) || errno != ENOBUFS)
+    // The other side hasn't read enough yet, which Linux waits for
+    if (!(sock_is_seqpacket(sock) || sock_is_unix_dgram(sock)) || errno != ENOBUFS)
         return errno_map();
     if (sock->flags & O_NONBLOCK_ || flags & MSG_DONTWAIT_)
         return _EAGAIN;

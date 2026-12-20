@@ -158,7 +158,91 @@ static struct fd *reopen_deleted(struct fd *old, int flags) {
     return fd;
 }
 
+// O_TMPFILE: a new file that isn't in any directory. This makes one in the directory and deletes it right away.
+static struct fd *open_tmpfile(struct fd *at, const char *path_raw, int flags, int mode) {
+    if (!(flags & (O_WRONLY_ | O_RDWR_)) || flags & O_CREAT_)
+        return ERR_PTR(_EINVAL);
+    static atomic_uint counter = 0;
+    char path[MAX_PATH];
+    int err = path_normalize(at, path_raw, path, N_SYMLINK_FOLLOW);
+    if (err < 0)
+        return ERR_PTR(err);
+    struct mount *mount = find_mount_and_trim_path(path);
+    struct statbuf stat;
+    err = mount->fs->stat(mount, path, &stat);
+    if (err >= 0 && !S_ISDIR(stat.mode))
+        err = _ENOTDIR;
+    if (err >= 0 && mount->fs->link_fd == NULL)
+        err = _EOPNOTSUPP;
+    mount_release(mount);
+    if (err < 0)
+        return ERR_PTR(err);
+    if (snprintf(path, sizeof(path), "%s/.tmpfile-%d-%u", path_raw, current->pid, counter++) >= (int) sizeof(path))
+        return ERR_PTR(_ENAMETOOLONG);
+
+    int keep_flags = flags & ~(O_TMPFILE_ | O_EXCL_);
+    inotify_set_quiet(true);
+    // It can always be used, even if the mode doesn't allow opening it again
+    struct fd *fd = openat_path(at, path, (keep_flags & ~O_WRONLY_) | O_RDWR_ | O_CREAT_ | O_EXCL_, 0600);
+    if (!IS_ERR(fd)) {
+        fd->no_events = true;
+        err = generic_unlinkat(at, path);
+        if (err >= 0 && flags & O_WRONLY_) {
+            struct fd *write_only = reopen_deleted(fd, keep_flags);
+            if (IS_ERR(write_only)) {
+                err = PTR_ERR(write_only);
+            } else {
+                fd_close(fd);
+                fd = write_only;
+            }
+        }
+        if (err >= 0 && (mode & 07777) != 0600)
+            err = fd->mount->fs->fsetattr(fd, make_attr(mode, S_IFREG | (mode & 07777)));
+        if (err < 0) {
+            fd_close(fd);
+            fd = ERR_PTR(err);
+        }
+    }
+    inotify_set_quiet(false);
+    if (!IS_ERR(fd)) {
+        fd->flags = keep_flags;
+        // Whether it can get a name later
+        fd->linkable = !(flags & O_EXCL_);
+    }
+    return fd;
+}
+
+// Gives a file from O_TMPFILE a name
+static int link_tmpfile(struct fd *fd, struct fd *dst_at, const char *dst_raw) {
+    char dst[MAX_PATH];
+    int err = path_normalize(dst_at, dst_raw, dst, N_SYMLINK_NOFOLLOW | N_PARENT_DIR_WRITE);
+    if (err < 0)
+        return err;
+    struct mount *mount = find_mount_for_change(dst, &err);
+    if (mount == NULL)
+        return err;
+    lock(&fd->lock);
+    if (mount != fd->mount)
+        err = _EXDEV;
+    else if (!fd->linkable) // another thread was faster
+        err = _ENOENT;
+    else
+        err = mount->fs->link_fd(fd, dst);
+    if (err >= 0) {
+        fd->linkable = false;
+        fd->no_events = false;
+    }
+    unlock(&fd->lock);
+    if (err >= 0)
+        inotify_name_event(mount, dst, IN_CREATE_, 0);
+    path_cache_invalidate();
+    mount_release(mount);
+    return err;
+}
+
 struct fd *generic_openat(struct fd *at, const char *path_raw, int flags, int mode) {
+    if ((flags & O_TMPFILE_) == O_TMPFILE_)
+        return open_tmpfile(at, path_raw, flags, mode);
     if (!(flags & (O_NOFOLLOW_|O_EXCL_)) && (strstr(path_raw, "fd/") != NULL || strncmp(path_raw, "/dev/std", 8) == 0)) {
         // Don't create a file with the name of a deleted one
         struct fd *fd = openat_path(at, path_raw, flags & ~O_CREAT_, mode);
@@ -351,9 +435,37 @@ int generic_accessat(struct fd *dirfd, const char *path_raw, int mode) {
     return access_check(&stat, mode);
 }
 
-int generic_linkat(struct fd *src_at, const char *src_raw, struct fd *dst_at, const char *dst_raw) {
+int generic_link_fd(struct fd *fd, struct fd *dst_at, const char *dst_raw) {
+    if (fd->linkable)
+        return link_tmpfile(fd, dst_at, dst_raw);
+    struct statbuf stat;
+    int err = fd->mount->fs->fstat(fd, &stat);
+    if (err < 0)
+        return err;
+    if (S_ISDIR(stat.mode))
+        return _EPERM;
+    if (stat.nlink == 0)
+        return _ENOENT;
+    char path[MAX_PATH];
+    err = generic_getpath(fd, path);
+    if (err < 0)
+        return err;
+    if (path[0] != '/') // a pipe or something like that
+        return _EXDEV;
+    return generic_linkat(AT_PWD, path, dst_at, dst_raw, false);
+}
+
+int generic_linkat(struct fd *src_at, const char *src_raw, struct fd *dst_at, const char *dst_raw, bool follow) {
+    if (follow) {
+        struct fd *fd = proc_fd_open(src_at, src_raw);
+        if (fd != NULL) {
+            int err = generic_link_fd(fd, dst_at, dst_raw);
+            fd_close(fd);
+            return err;
+        }
+    }
     char src[MAX_PATH];
-    int err = path_normalize(src_at, src_raw, src, N_SYMLINK_NOFOLLOW);
+    int err = path_normalize(src_at, src_raw, src, follow ? N_SYMLINK_FOLLOW : N_SYMLINK_NOFOLLOW);
     if (err < 0)
         return err;
     char dst[MAX_PATH];
@@ -569,8 +681,20 @@ int generic_mkdirat(struct fd *at, const char *path_raw, mode_t_ mode) {
 }
 
 int generic_rmdirat(struct fd *at, const char *path_raw) {
+    // What the path ends with is gone after normalizing it
+    size_t len = strlen(path_raw);
+    while (len > 0 && path_raw[len - 1] == '/')
+        len--;
+    size_t name = len;
+    while (name > 0 && path_raw[name - 1] != '/')
+        name--;
+    if (len - name == 1 && path_raw[name] == '.')
+        return _EINVAL;
+    if (len - name == 2 && strncmp(path_raw + name, "..", 2) == 0)
+        return _ENOTEMPTY;
     char path[MAX_PATH];
-    int err = path_normalize(at, path_raw, path, N_SYMLINK_FOLLOW | N_PARENT_DIR_WRITE);
+    // A link to a directory isn't a directory
+    int err = path_normalize(at, path_raw, path, N_SYMLINK_NOFOLLOW | N_PARENT_DIR_WRITE);
     if (err < 0)
         return err;
     if (contains_mount_point(path))

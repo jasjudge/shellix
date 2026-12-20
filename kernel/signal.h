@@ -18,6 +18,7 @@ typedef qword_t sigset_t_;
 #define SA_NODEFER_ 0x40000000
 #define SA_RESETHAND_ 0x80000000
 
+#define SA_NOCLDSTOP_ 1
 struct sigaction_ {
     addr_t handler;
     dword_t flags;
@@ -155,6 +156,7 @@ int send_group_signal(dword_t pgid, int sig, struct siginfo_ info);
 // check for and deliver pending signals on current
 // must be called without pids_lock, current->group->lock, or current->sighand->lock
 void receive_signals(void);
+void wait_while_stopped(void); // call this after receive_signals
 // take a signal that's in the set off the queue, must be called with the task's sighand->lock
 bool signal_dequeue(struct task *task, sigset_t_ set, struct siginfo_ *info);
 // wake up anyone waiting for this signal with a signalfd

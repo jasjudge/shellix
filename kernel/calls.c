@@ -343,11 +343,7 @@ void handle_interrupt(int interrupt) {
     }
 
     receive_signals();
-    struct tgroup *group = current->group;
-    lock(&group->lock);
-    while (group->stopped)
-        wait_for_ignore_signals(&group->stopped_cond, &group->lock, NULL);
-    unlock(&group->lock);
+    wait_while_stopped();
 }
 
 void dump_maps(void) {

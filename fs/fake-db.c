@@ -222,6 +222,9 @@ void path_link(struct fakefs_db *fs, const char *src, const char *dst) {
     inode_t inode = path_get_inode(fs, src);
     if (inode == 0)
         die("fakefs link(%s, %s): nonexistent src path", src, dst);
+    path_link_inode(fs, inode, dst);
+}
+void path_link_inode(struct fakefs_db *fs, inode_t inode, const char *dst) {
     // insert or replace into paths (path, inode) values (?, ?)
     bind_path(fs->stmt.path_link, 1, dst);
     sqlite3_bind_int64(fs->stmt.path_link, 2, inode);

@@ -16,6 +16,11 @@ Changes made in this fork by [jasjudge](https://github.com/jasjudge), compared t
 - Servers and other programs that run in the background aren't ended anymore after waiting for 60 seconds with nothing to do. Their sockets also stayed open without answering, so whatever connected to them waited forever.
 - Each filesystem has its own iOS folders that were mounted with `mount -t ios`. They used to be mounted again in every filesystem, even where the folder for them didn't exist.
 - A mount inside another mount shows its own files. The files of the outer one were used instead, if that was used just before.
+- `rmdir` doesn't delete the folder that a link points to anymore, and refuses `folder/.`.
+- `fallocate` can keep the size of a file, and clear a part of it (`FALLOC_FL_PUNCH_HOLE` and `FALLOC_FL_ZERO_RANGE`). It ignored what it was asked for, and could make the file bigger instead.
+- Temporary files without a name (`O_TMPFILE`) work, and can get a name later with `linkat`.
+- Programs find out when a program they stopped continues (`WCONTINUED`), and don't get `SIGCHLD` for stops if they asked for that (`SA_NOCLDSTOP`).
+- Datagrams on unix sockets can be as big as on Linux. The limit was 2048 bytes.
 - `ssh-agent` isn't started by default anymore, because a new window had no prompt when it didn't answer. `/etc/profile.d/ssh-agent.sh` is removed if it wasn't changed. To use it, run `eval $(ssh-agent)`, then `ssh-add`.
 - Connecting to a unix socket whose program is gone fails with "Connection refused", like on Linux, instead of "No such file or directory".
 - Pasting tells programs that the text was pasted if they asked for it (bracketed paste), so a shell or an editor doesn't run or indent every line.

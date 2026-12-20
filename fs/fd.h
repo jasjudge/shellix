@@ -159,6 +159,7 @@ struct fd {
     ino_t fake_inode;
     bool opened; // successfully, so closing it is an event for inotify
     bool no_events; // a file that doesn't have a name that programs know, like a memfd
+    bool linkable; // from O_TMPFILE, and doesn't have a name yet
     // [T-shellix-exec-fewer-meta-txns] fakefs_open reads the stat row inside the
     // transaction it already holds for the path lookup and parks it here; the
     // first fstat after open (generic_openat's own) consumes it instead of

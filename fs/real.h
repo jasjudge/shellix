@@ -11,6 +11,8 @@ struct fd *realfs_open(struct mount *mount, const char *path, int flags, int mod
 ssize_t realfs_readlink(struct mount *mount, const char *path, char *buf, size_t bufsize);
 int realfs_mount(struct mount *mount);
 int realfs_link(struct mount *mount, const char *src, const char *dst);
+// Makes part of a file zeros, without using space for it if possible. It has to be inside the file.
+int realfs_zero(struct fd *fd, off_t offset, off_t size);
 int realfs_unlink(struct mount *mount, const char *path);
 int realfs_rmdir(struct mount *mount, const char *path);
 int realfs_rename(struct mount *mount, const char *src, const char *dst, int flags);

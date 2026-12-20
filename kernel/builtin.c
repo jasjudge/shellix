@@ -86,11 +86,7 @@ static void check_signals(void) {
     if (current->group->doing_group_exit)
         do_exit(current->group->group_exit_code);
     receive_signals();
-    struct tgroup *group = current->group;
-    lock(&group->lock);
-    while (group->stopped)
-        wait_for_ignore_signals(&group->stopped_cond, &group->lock, NULL);
-    unlock(&group->lock);
+    wait_while_stopped();
 }
 
 // For things that take long without reading or writing

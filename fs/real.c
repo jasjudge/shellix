@@ -595,6 +595,39 @@ int realfs_setattr(struct mount *mount, const char *path, struct attr attr) {
     return err;
 }
 
+static int write_zeros(int real_fd, off_t offset, off_t size) {
+    static const char zeros[65536];
+    while (size > 0) {
+        ssize_t res = pwrite(real_fd, zeros, size < (off_t) sizeof(zeros) ? (size_t) size : sizeof(zeros), offset);
+        if (res < 0 && errno == EINTR)
+            continue;
+        if (res < 0)
+            return errno_map();
+        offset += res;
+        size -= res;
+    }
+    return 0;
+}
+
+int realfs_zero(struct fd *fd, off_t offset, off_t size) {
+#ifdef F_PUNCHHOLE
+    // Only whole blocks can be removed
+    struct stat stat;
+    if (fstat(fd->real_fd, &stat) == 0 && stat.st_blksize > 0) {
+        off_t block = stat.st_blksize;
+        off_t start = (offset + block - 1) / block * block, end = (offset + size) / block * block;
+        struct fpunchhole hole = {.fp_offset = start, .fp_length = end - start};
+        if (start < end && fcntl(fd->real_fd, F_PUNCHHOLE, &hole) == 0) {
+            int err = write_zeros(fd->real_fd, offset, start - offset);
+            if (err < 0)
+                return err;
+            return write_zeros(fd->real_fd, end, offset + size - end);
+        }
+    }
+#endif
+    return write_zeros(fd->real_fd, offset, size);
+}
+
 int realfs_fsetattr(struct fd *fd, struct attr attr) {
     int real_fd = fd->real_fd;
     int err;

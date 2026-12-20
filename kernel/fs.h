@@ -45,13 +45,15 @@ struct attr {
     ((struct attr) {.type = attr_##_type, ._type = thing})
 
 #define AT_SYMLINK_NOFOLLOW_ 0x100
+#define AT_SYMLINK_FOLLOW_ 0x400
 #define AT_EMPTY_PATH_ 0x1000
 
 struct fd *generic_open(const char *path, int flags, int mode);
 struct fd *generic_openat(struct fd *at, const char *path, int flags, int mode);
 int generic_getpath(struct fd *fd, char *buf);
 struct fd *proc_fd_open(struct fd *at, const char *path);
-int generic_linkat(struct fd *src_at, const char *src_raw, struct fd *dst_at, const char *dst_raw);
+int generic_linkat(struct fd *src_at, const char *src_raw, struct fd *dst_at, const char *dst_raw, bool follow);
+int generic_link_fd(struct fd *fd, struct fd *dst_at, const char *dst_raw);
 int generic_unlinkat(struct fd *at, const char *path);
 int generic_rmdirat(struct fd *at, const char *path);
 #define RENAME_NOREPLACE_ (1 << 0)
@@ -146,6 +148,7 @@ bool mount_param_flag(const char *info, const char *flag);
 #define O_NOATIME_ (1 << 18)
 #define O_CLOEXEC_ (1 << 19)
 #define O_PATH_ (1 << 21)
+#define O_TMPFILE_ (1 << 22 | O_DIRECTORY_)
 
 // generic ioctls
 #define FIONREAD_ 0x541b
@@ -167,6 +170,8 @@ struct fs_ops {
 
     // These return _EPERM if not present
     int (*link)(struct mount *mount, const char *src, const char *dst);
+    // Gives an open file that was deleted a name again. O_TMPFILE needs this.
+    int (*link_fd)(struct fd *fd, const char *dst);
     int (*unlink)(struct mount *mount, const char *path);
     int (*rmdir)(struct mount *mount, const char *path);
     int (*rename)(struct mount *mount, const char *src, const char *dst, int flags);

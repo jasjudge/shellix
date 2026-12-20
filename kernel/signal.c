@@ -139,6 +139,8 @@ void send_signal(struct task *task, int sig, struct siginfo_ info) {
 
     if (sig == SIGCONT_ || sig == SIGKILL_) {
         lock(&task->group->lock);
+        if (sig == SIGCONT_ && task->group->stopped)
+            task->group->continued = task->group->tell_continued = true;
         task->group->stopped = false;
         notify(&task->group->stopped_cond);
         unlock(&task->group->lock);
@@ -315,6 +317,7 @@ static void receive_signal(struct sighand *sighand, struct siginfo_ *info) {
         case SIGNAL_STOP:
             lock(&current->group->lock);
             current->group->stopped = true;
+            current->group->continued = current->group->tell_continued = false;
             current->group->group_exit_code = sig << 8 | 0x7f;
             unlock(&current->group->lock);
             return;
@@ -426,6 +429,26 @@ bool signal_pending(void) {
     return pending;
 }
 
+// Tells the parent that this process was stopped or continued
+static void tell_parent(void) {
+    lock(&pids_lock);
+    // the first process has no parent to tell
+    struct task *parent = current->parent;
+    if (parent != NULL) {
+        notify(&parent->group->child_exit);
+        bool wanted = false;
+        if (parent->sighand != NULL) {
+            lock(&parent->sighand->lock);
+            wanted = !(parent->sighand->action[SIGCHLD_].flags & SA_NOCLDSTOP_);
+            unlock(&parent->sighand->lock);
+        }
+        // TODO add siginfo
+        if (wanted)
+            send_signal(parent, current->group->leader->exit_signal, SIGINFO_NIL);
+    }
+    unlock(&pids_lock);
+}
+
 void receive_signals(void) {
     lock(&current->group->lock);
     bool was_stopped = current->group->stopped;
@@ -490,17 +513,21 @@ void receive_signals(void) {
         lock(&current->group->lock);
         bool now_stopped = current->group->stopped;
         unlock(&current->group->lock);
-        if (now_stopped) {
-            lock(&pids_lock);
-            // the first process has no parent to tell
-            if (current->parent != NULL) {
-                notify(&current->parent->group->child_exit);
-                // TODO add siginfo
-                send_signal(current->parent, current->group->leader->exit_signal, SIGINFO_NIL);
-            }
-            unlock(&pids_lock);
-        }
+        if (now_stopped)
+            tell_parent();
     }
+}
+
+void wait_while_stopped(void) {
+    struct tgroup *group = current->group;
+    lock(&group->lock);
+    while (group->stopped)
+        wait_for_ignore_signals(&group->stopped_cond, &group->lock, NULL);
+    bool tell = group->tell_continued;
+    group->tell_continued = false;
+    unlock(&group->lock);
+    if (tell)
+        tell_parent();
 }
 
 static void restore_sigcontext(struct sigcontext_ *context, struct cpu_state *cpu) {

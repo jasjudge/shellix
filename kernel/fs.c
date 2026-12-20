@@ -74,7 +74,7 @@ fd_t sys_openat(fd_t at_f, addr_t path_addr, dword_t flags, mode_t_ mode) {
         return _EFAULT;
     STRACE("openat(%d, \"%s\", 0x%x, 0x%x)", at_f, path, flags, mode);
 
-    if (flags & O_CREAT_)
+    if (flags & O_CREAT_ || (flags & O_TMPFILE_) == O_TMPFILE_)
         apply_umask(&mode);
 
     struct fd *at = at_fd(at_f);
@@ -207,7 +207,7 @@ fd_t sys_openat2(fd_t at_f, addr_t path_addr, addr_t how_addr, dword_t size) {
             return _E2BIG;
     }
     STRACE("openat2(%d, \"%s\", {%#llx, %#llo, %#llx})", at_f, path, (long long) how.flags, (long long) how.mode, (long long) how.resolve);
-    if (how.flags > UINT32_MAX || how.mode & ~07777 || (how.mode != 0 && !(how.flags & O_CREAT_)))
+    if (how.flags > UINT32_MAX || how.mode & ~07777 || (how.mode != 0 && !(how.flags & O_CREAT_) && (how.flags & O_TMPFILE_) != O_TMPFILE_))
         return _EINVAL;
     if (how.resolve & ~(RESOLVE_NO_XDEV_|RESOLVE_NO_MAGICLINKS_|RESOLVE_NO_SYMLINKS_|RESOLVE_BENEATH_|RESOLVE_IN_ROOT_|RESOLVE_CACHED_))
         return _EINVAL;
@@ -276,25 +276,32 @@ dword_t sys_readlink(addr_t path_addr, addr_t buf_addr, dword_t bufsize) {
     return sys_readlinkat(AT_FDCWD_, path_addr, buf_addr, bufsize);
 }
 
-dword_t sys_linkat(fd_t src_at_f, addr_t src_addr, fd_t dst_at_f, addr_t dst_addr) {
+dword_t sys_linkat(fd_t src_at_f, addr_t src_addr, fd_t dst_at_f, addr_t dst_addr, int_t flags) {
     char src[MAX_PATH];
     if (user_read_string(src_addr, src, sizeof(src)))
         return _EFAULT;
     char dst[MAX_PATH];
     if (user_read_string(dst_addr, dst, sizeof(dst)))
         return _EFAULT;
-    STRACE("linkat(%d, \"%s\", %d, \"%s\")", src_at_f, src, dst_at_f, dst);
+    STRACE("linkat(%d, \"%s\", %d, \"%s\", %#x)", src_at_f, src, dst_at_f, dst, flags);
+    if (flags & ~(AT_SYMLINK_FOLLOW_ | AT_EMPTY_PATH_))
+        return _EINVAL;
     struct fd *src_at = at_fd(src_at_f);
     if (src_at == NULL)
         return _EBADF;
     struct fd *dst_at = at_fd(dst_at_f);
     if (dst_at == NULL)
         return _EBADF;
-    return generic_linkat(src_at, src, dst_at, dst);
+    if (flags & AT_EMPTY_PATH_ && src[0] == '\0') {
+        if (src_at == AT_PWD)
+            return _EPERM; // it's a directory
+        return generic_link_fd(src_at, dst_at, dst);
+    }
+    return generic_linkat(src_at, src, dst_at, dst, flags & AT_SYMLINK_FOLLOW_);
 }
 
 dword_t sys_link(addr_t src_addr, addr_t dst_addr) {
-    return sys_linkat(AT_FDCWD_, src_addr, AT_FDCWD_, dst_addr);
+    return sys_linkat(AT_FDCWD_, src_addr, AT_FDCWD_, dst_addr, 0);
 }
 
 #define AT_REMOVEDIR_ 0x200
@@ -1343,16 +1350,55 @@ dword_t sys_ftruncate64(fd_t f, off_t_ size) {
     return generic_fsetattr(fd, make_attr(size, size));
 }
 
-dword_t sys_fallocate(fd_t f, dword_t UNUSED(mode), off_t_ offset, off_t_ len) {
+#define FALLOC_FL_KEEP_SIZE_ 1
+#define FALLOC_FL_PUNCH_HOLE_ 2
+#define FALLOC_FL_ZERO_RANGE_ 16
+dword_t sys_fallocate(fd_t f, dword_t mode, off_t_ offset, off_t_ len) {
+    STRACE("fallocate(%d, %#x, %lld, %lld)", f, mode, (long long) offset, (long long) len);
     struct fd *fd = f_get(f);
     if (fd == NULL)
+        return _EBADF;
+    if (offset < 0 || len <= 0)
+        return _EINVAL;
+    if (!(mode == 0 || mode == FALLOC_FL_KEEP_SIZE_ || mode == (FALLOC_FL_PUNCH_HOLE_ | FALLOC_FL_KEEP_SIZE_) ||
+                (mode & ~FALLOC_FL_KEEP_SIZE_) == FALLOC_FL_ZERO_RANGE_))
+        return _EOPNOTSUPP;
+    if (!(fd_getflags(fd) & (O_WRONLY_ | O_RDWR_)))
         return _EBADF;
     struct statbuf statbuf;
     int err = fd->mount->fs->fstat(fd, &statbuf);
     if (err < 0)
         return err;
-    if ((uint64_t) offset + (uint64_t) len > statbuf.size)
-        return generic_fsetattr(fd, make_attr(size, offset + len));
+    if (S_ISFIFO(statbuf.mode))
+        return _ESPIPE;
+    if (!S_ISREG(statbuf.mode))
+        return _ENODEV;
+    if (offset > INT64_MAX - len)
+        return _EFBIG;
+    if (fd->mount->fs->fsetattr == NULL)
+        return _EOPNOTSUPP;
+    if (fd_on_readonly_mount(fd))
+        return _EROFS;
+
+    uint64_t end = offset + len;
+    if (mode & (FALLOC_FL_PUNCH_HOLE_ | FALLOC_FL_ZERO_RANGE_)) {
+        if (memfd_is_sealed(fd))
+            return _EPERM;
+        uint64_t zero_end = end < statbuf.size ? end : statbuf.size;
+        if ((uint64_t) offset < zero_end) {
+            err = realfs_zero(fd, offset, zero_end - offset);
+            if (err < 0)
+                return err;
+            inotify_fd_event(fd, IN_MODIFY_);
+        }
+    }
+    // With KEEP_SIZE this only reserves space, which isn't necessary
+    if (!(mode & FALLOC_FL_KEEP_SIZE_) && end > statbuf.size) {
+        err = memfd_check_size(fd, end);
+        if (err < 0)
+            return err;
+        return generic_fsetattr(fd, make_attr(size, end));
+    }
     return 0;
 }
 
