@@ -28,7 +28,7 @@ static NSURL *RootsDir(void) {
 }
 
 static NSString *kDefaultRoot = @"Default Root";
-static NSString *kResetRoots = @"Reset Filesystems";
+static NSString *kRootToReset = @"Reset Filesystem";
 
 @interface Roots ()
 @property NSMutableOrderedSet<NSString *> *roots;
@@ -41,35 +41,54 @@ static NSString *kResetRoots = @"Reset Filesystems";
 
 - (instancetype)init {
     if (self = [super init]) {
-        BOOL wasReset = [self resetIfNeeded];
+        NSString *resetRoot = [self moveAwayRootToReset];
         NSError *error = nil;
         NSArray<NSString *> *rootNames = [NSFileManager.defaultManager contentsOfDirectoryAtPath:RootsDir().path error:&error];
         NSAssert(error == nil, @"couldn't list roots: %@", error);
         self.roots = [NSMutableOrderedSet orderedSetWithArray:[self removeX86Roots:rootNames]];
-        if (!self.roots.count) {
+        if (resetRoot != nil || !self.roots.count) {
             // import default root
             NSError *error;
             if (![self importRootFromArchive:[NSBundle.mainBundle URLForResource:@"root" withExtension:@"tar.gz"]
-                                        name:@"default"
+                                        name:resetRoot ?: @"default"
                                        error:&error
                             progressReporter:nil]) {
-                NSAssert(NO, @"failed to import default root, error %@", error);
+                // After a reset, there can be another filesystem to start from
+                NSLog(@"failed to import default root, error %@", error);
+                NSAssert(self.roots.count, @"failed to import default root, error %@", error);
+            } else {
+                _wantsVersionFile = YES;
+                if (resetRoot != nil) {
+                    self.defaultRoot = resetRoot;
+                    // These might need a program that was in the old filesystem
+                    for (NSString *key in @[kPreferenceLaunchCommandKey, kPreferenceBootCommandKey])
+                        [NSUserDefaults.standardUserDefaults removeObjectForKey:key];
+                }
             }
-            _wantsVersionFile = YES;
+            self.rootToReset = nil;
         }
         [self observe:@[@"roots"] options:0 owner:self usingBlock:^(typeof(self) self) {
             if (self.defaultRoot == nil && self.roots.count)
                 self.defaultRoot = self.roots[0];
             [self syncFileProviderDomains];
         }];
-        if (wasReset) {
-            // The new filesystem can have the same name as an old one, so this has to happen before adding it again
+        if (resetRoot != nil) {
+            // The new filesystem has the same name as the old one, so this has to happen before adding it again
             self.updatingDomains = YES;
-            [NSFileProviderManager removeAllDomainsWithCompletionHandler:^(NSError *error) {
-                if (error != nil)
-                    NSLog(@"error removing domains: %@", error);
-                self.updatingDomains = NO;
-                [self syncFileProviderDomains];
+            [NSFileProviderManager getDomainsWithCompletionHandler:^(NSArray<NSFileProviderDomain *> *domains, NSError *error) {
+                void (^done)(NSError *error) = ^(NSError *error) {
+                    if (error != nil)
+                        NSLog(@"error removing domain: %@", error);
+                    self.updatingDomains = NO;
+                    [self syncFileProviderDomains];
+                };
+                for (NSFileProviderDomain *domain in domains) {
+                    if ([domain.identifier isEqualToString:resetRoot]) {
+                        [NSFileProviderManager removeDomain:domain completionHandler:done];
+                        return;
+                    }
+                }
+                done(error);
             }];
         } else {
             [self syncFileProviderDomains];
@@ -81,46 +100,45 @@ static NSString *kResetRoots = @"Reset Filesystems";
     return self;
 }
 
-- (BOOL)resetOnNextLaunch {
-    return [NSUserDefaults.standardUserDefaults boolForKey:kResetRoots];
+- (NSString *)rootToReset {
+    return [NSUserDefaults.standardUserDefaults stringForKey:kRootToReset];
 }
-- (void)setResetOnNextLaunch:(BOOL)reset {
-    [NSUserDefaults.standardUserDefaults setBool:reset forKey:kResetRoots];
+- (void)setRootToReset:(NSString *)name {
+    [NSUserDefaults.standardUserDefaults setObject:name forKey:kRootToReset];
     [NSUserDefaults.standardUserDefaults synchronize];
 }
 
-- (BOOL)resetIfNeeded {
+// Returns the name of the filesystem to reset, which has to be installed again, or nil
+- (NSString *)moveAwayRootToReset {
     NSFileManager *manager = NSFileManager.defaultManager;
     // Deleting lots of files takes a while, and iOS kills apps that take too long to start. So
     // just move them out of the way first. If the app gets closed before they're all deleted,
     // continue the next time.
     NSURL *trash = [ContainerURL() URLByAppendingPathComponent:@"deleted roots"];
-    BOOL reset = self.resetOnNextLaunch;
-    if (reset) {
+    NSString *name = self.rootToReset;
+    if (name != nil && (name.length == 0 || [name containsString:@"/"] || [name isEqualToString:@"."] || [name isEqualToString:@".."])) {
+        // This would be a different folder, like the one with all the filesystems
+        NSLog(@"not resetting a filesystem with an invalid name: %@", name);
+        name = self.rootToReset = nil;
+    }
+    // If it doesn't exist, the app was closed after this, but before the new one was installed
+    if (name != nil && [manager fileExistsAtPath:[self rootUrl:name].path]) {
         [manager createDirectoryAtURL:trash withIntermediateDirectories:YES attributes:nil error:nil];
-        NSURL *destination = [trash URLByAppendingPathComponent:NSUUID.UUID.UUIDString];
         NSError *error;
-        if ([manager moveItemAtURL:RootsDir() toURL:destination error:&error]) {
-            [manager createDirectoryAtURL:RootsDir() withIntermediateDirectories:YES attributes:nil error:nil];
+        if ([manager moveItemAtURL:[self rootUrl:name] toURL:[trash URLByAppendingPathComponent:NSUUID.UUID.UUIDString] error:&error]) {
             // Copies of files that were opened in other apps
-            NSURL *storage = NSFileProviderManager.defaultManager.documentStorageURL;
-            for (NSURL *url in [manager contentsOfDirectoryAtURL:storage includingPropertiesForKeys:nil options:0 error:nil])
-                [manager removeItemAtURL:url error:nil];
-            // Settings that might depend on something in the old filesystems
-            for (NSString *key in @[kDefaultRoot, kPreferenceLaunchCommandKey, kPreferenceBootCommandKey, kMountBookmarks])
-                [NSUserDefaults.standardUserDefaults removeObjectForKey:key];
+            [manager removeItemAtURL:[NSFileProviderManager.defaultManager.documentStorageURL URLByAppendingPathComponent:name] error:nil];
         } else {
-            NSLog(@"failed to reset filesystems: %@", error);
-            reset = NO;
+            NSLog(@"failed to reset filesystem %@: %@", name, error);
+            name = self.rootToReset = nil;
         }
-        self.resetOnNextLaunch = NO;
     }
     if ([manager fileExistsAtPath:trash.path]) {
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
             [manager removeItemAtURL:trash error:nil];
         });
     }
-    return reset;
+    return name;
 }
 
 // This used to run x86 programs instead of ARM64. Filesystems from before that can't be

@@ -60,7 +60,7 @@ To use other repositories, edit `/etc/apk/repositories`. If one of them stops wo
 **Settings → Filesystems** has two shortcuts:
 
 - **Install Recommended Programs** installs or updates ffmpeg, Python, pip, nano, and OpenSSH.
-- **Reset Filesystem** deletes *everything* in all filesystems and starts over with a new one.
+- **Reset Filesystem** deletes *everything* in the filesystem that's mounted at `/` and starts over with a new one. Other filesystems aren't changed.
 
 Some commands are specific to Shellix:
 

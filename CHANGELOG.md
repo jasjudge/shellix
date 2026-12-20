@@ -4,6 +4,7 @@ Changes made in this fork by [jasjudge](https://github.com/jasjudge), compared t
 
 ## Unreleased: ARM64
 
+- Reset Filesystem in Settings → Filesystems only resets the filesystem that's mounted at `/`, and keeps its name. It used to delete all of them. The launch and boot commands still go back to the default, because they might need a program that was in the old filesystem.
 - Deleting a folder as if it were a file (`unlink`) fails with "Is a directory", like on Linux, instead of "Operation not permitted". Programs that check for this to delete the folder the right way work now, including some installers.
 - Fixed a crash when opening Settings → Appearance after typing `exit`, or after Reset Repositories or Upgrade Alpine Linux. The preview terminal there tried to read the owner from a process that wasn't there anymore.
 - A website for Shellix in `docs/` (Home, About, Support and Privacy, light and dark), for GitHub Pages at shellix.jasjudge.com (`docs/CNAME`). The Apps page (`docs/apps.html`) lists the apps in shellix-repo (now at shellix-repo.jasjudge.com) from its `apps.json`, with Add to Shellix and the install command, so the Apps tab stays on the site. The site is published by `.github/workflows/pages.yml` only when `docs/` changes. It gives App Store Connect its Marketing, Support and Privacy Policy URLs. In dark mode the site shows the Plum Stack Cream icon. The README pictures are new too, in the brand colors.

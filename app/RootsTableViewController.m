@@ -61,7 +61,7 @@ static NSArray<NSString *> *RecommendedPackages(void) {
         case InstallSection:
             return @"Installs ffmpeg, Python, pip, nano, and OpenSSH from Alpine Linux into the filesystem mounted at /. Downloads about 75 MB, and uses about 180 MB of storage.";
         case ResetSection:
-            return @"Deletes all filesystems with everything in them, and installs a new one.";
+            return [NSString stringWithFormat:@"Deletes everything in %@, the filesystem mounted at /, and installs a new one in its place. Other filesystems aren't changed.", Roots.instance.defaultRoot];
         default:
             return nil;
     }
@@ -109,23 +109,23 @@ static NSArray<NSString *> *RecommendedPackages(void) {
 }
 
 - (void)confirmReset {
-    NSString *names = [Roots.instance.roots.array componentsJoinedByString:@", "];
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Delete everything?"
-                                                                   message:[NSString stringWithFormat:@"All your files, installed programs, and SSH keys in Shellix will be permanently deleted. This can't be undone.\n\nFilesystems that will be deleted: %@", names]
+    NSString *name = Roots.instance.defaultRoot;
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"Reset %@?", name]
+                                                                   message:@"All files, installed programs, and SSH keys in this filesystem will be permanently deleted. This can't be undone.\n\nOther filesystems won't be changed."
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Delete Everything" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
-        [self scheduleReset];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Reset" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+        [self scheduleResetOfRoot:name];
     }]];
     [self presentViewController:alert animated:YES completion:nil];
 }
 
-- (void)scheduleReset {
-    Roots.instance.resetOnNextLaunch = YES;
-    [self askToReopenWithMessage:@"Go to the Home Screen, then open Shellix again. Everything will be deleted when it starts."
+- (void)scheduleResetOfRoot:(NSString *)name {
+    Roots.instance.rootToReset = name;
+    [self askToReopenWithMessage:[NSString stringWithFormat:@"Go to the Home Screen, then open Shellix again. %@ will be reset when it starts.", name]
                      cancelTitle:@"Cancel Reset"
                    cancelHandler:^{
-        Roots.instance.resetOnNextLaunch = NO;
+        Roots.instance.rootToReset = nil;
     }];
 }
 
