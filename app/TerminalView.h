@@ -26,6 +26,13 @@ enum OverrideAppearance {
 
 @property (weak) IBOutlet UIInputView *inputAccessoryView;
 @property (weak) IBOutlet UIButton *controlKey;
+@property (weak) IBOutlet UIButton *shiftKey;
+
+// The Shift key in the bar applies to the next key, or to every key while it's held down. Returns whether it applies now, and
+// turns it off afterwards unless it's held.
+- (BOOL)takeShift;
+// What a shifted arrow key sends (like xterm). direction is A, B, C or D.
++ (NSString *)shiftedArrow:(char)direction;
 
 @property (nonatomic) Terminal *terminal;
 

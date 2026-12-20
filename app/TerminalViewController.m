@@ -45,6 +45,7 @@
 
 @property (weak, nonatomic) IBOutlet UIButton *tabKey;
 @property (weak, nonatomic) IBOutlet UIButton *controlKey;
+@property (weak, nonatomic) IBOutlet UIButton *shiftKey;
 @property (weak, nonatomic) IBOutlet UIButton *escapeKey;
 @property (strong, nonatomic) IBOutletCollection(id) NSArray *barButtons;
 @property (strong, nonatomic) IBOutletCollection(id) NSArray *barControls;
@@ -146,6 +147,9 @@
         [self.tabKey setImage:[UIImage systemImageNamed:@"arrow.right.to.line.alt"] forState:UIControlStateNormal];
         [self.controlKey setTitle:nil forState:UIControlStateNormal];
         [self.controlKey setImage:[UIImage systemImageNamed:@"control"] forState:UIControlStateNormal];
+        [self.shiftKey setTitle:nil forState:UIControlStateNormal];
+        [self.shiftKey setImage:[UIImage systemImageNamed:@"shift"] forState:UIControlStateNormal];
+        [self.shiftKey setImage:[UIImage systemImageNamed:@"shift.fill"] forState:UIControlStateSelected];
         [self.escapeKey setTitle:nil forState:UIControlStateNormal];
         [self.escapeKey setImage:[UIImage systemImageNamed:@"escape"] forState:UIControlStateNormal];
     }
@@ -618,7 +622,7 @@
     [self pressKey:@"\x1b"];
 }
 - (IBAction)pressTab:(id)sender {
-    [self pressKey:@"\t"];
+    [self pressKey:[self.termView takeShift] ? @"\x1b[Z" : @"\t"];
 }
 - (void)pressKey:(NSString *)key {
     [self.termView insertText:key];
@@ -627,8 +631,16 @@
 - (IBAction)pressControl:(id)sender {
     self.controlKey.selected = !self.controlKey.selected;
 }
+- (IBAction)pressShift:(id)sender {
+    self.shiftKey.selected = !self.shiftKey.selected;
+}
     
 - (IBAction)pressArrow:(ArrowBarButton *)sender {
+    if (sender.direction != ArrowNone && [self.termView takeShift]) {
+        char directions[] = {[ArrowUp] = 'A', [ArrowDown] = 'B', [ArrowLeft] = 'D', [ArrowRight] = 'C'};
+        [self pressKey:[TerminalView shiftedArrow:directions[sender.direction]]];
+        return;
+    }
     switch (sender.direction) {
         case ArrowUp: [self pressKey:[self.terminal arrow:'A']]; break;
         case ArrowDown: [self pressKey:[self.terminal arrow:'B']]; break;

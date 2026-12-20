@@ -4,6 +4,7 @@ Changes made in this fork by [jasjudge](https://github.com/jasjudge), compared t
 
 ## Unreleased: ARM64
 
+- Added a Shift key to the extra keys, next to Ctrl. Tap it for the next key, or hold it. With it, Tab sends Shift+Tab, the arrows send Shift+arrows, and letters become capitals. Shift+Tab and Shift+arrows also work on a hardware keyboard.
 - Scrolling works in programs that use the whole screen, like `vim`, `tmux` and `htop`. Swiping only moved over lines that Shellix had kept from the program's screen, which were old and new text mixed together. Now the program gets mouse wheel events if it asked for them, and arrow keys otherwise, like in other terminals. What was in the terminal before the program started is kept apart and comes back when it ends. When iOS stopped the terminal's display in the background, a program that had been running for a long time could come back in the wrong mode, which is fixed too.
 - Connecting to a unix socket returns right away, like on Linux. It waited until the other side accepted the connection, and nothing could stop it, not even `kill -9`. Programs that connect to themselves froze, and so did ones that connect a datagram socket.
 - Shellix doesn't crash anymore when a background program ends after the shell that started it, for example one started with `&` before leaving the shell. Programs get `SIGHUP` when their terminal is closed, or when the shell ends while they're in the foreground.

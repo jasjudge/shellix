@@ -382,10 +382,27 @@ static const CGFloat PROGRAM_SCROLL_HEIGHT = 1000000;
         if (text.length == 1)
             return [self insertControlChar:[text characterAtIndex:0]];
     }
+    // The bar's Shift key: letters typed on the on-screen keyboard become capitals. (iOS doesn't tell apps about its own
+    // Shift key, only which letter it typed.)
+    if (text.length == 1 && [self takeShift])
+        text = text.uppercaseString;
 
     text = [text stringByReplacingOccurrencesOfString:@"\n" withString:@"\r"];
     NSData *data = [text dataUsingEncoding:NSUTF8StringEncoding];
     [self.terminal sendInput:data];
+}
+
+- (BOOL)takeShift {
+    if (self.shiftKey.highlighted)
+        return YES;
+    if (!self.shiftKey.selected)
+        return NO;
+    self.shiftKey.selected = NO;
+    return YES;
+}
+
++ (NSString *)shiftedArrow:(char)direction {
+    return [NSString stringWithFormat:@"\x1b[1;2%c", direction];
 }
 
 - (void)insertControlChar:(char)ch {
@@ -552,6 +569,10 @@ static const CGFloat PROGRAM_SCROLL_HEIGHT = 1000000;
         else if ([key isEqualToString:UIKeyInputRightArrow])
             key = [self.terminal arrow:'C'];
         [self insertText:key];
+    } else if (command.modifierFlags == UIKeyModifierShift && [key isEqualToString:@"\t"]) {
+        [self.terminal sendInput:[@"\x1b[Z" dataUsingEncoding:NSUTF8StringEncoding]];
+    } else if (command.modifierFlags == UIKeyModifierShift && [self arrowDirection:key] != 0) {
+        [self.terminal sendInput:[[TerminalView shiftedArrow:[self arrowDirection:key]] dataUsingEncoding:NSUTF8StringEncoding]];
     } else if (command.modifierFlags & UIKeyModifierShift) {
         [self insertText:[key uppercaseString]];
     } else if (command.modifierFlags & UIKeyModifierAlternate) {
@@ -571,6 +592,18 @@ static const CGFloat PROGRAM_SCROLL_HEIGHT = 1000000;
     }
 }
 
+- (char)arrowDirection:(NSString *)key {
+    if ([key isEqualToString:UIKeyInputUpArrow])
+        return 'A';
+    if ([key isEqualToString:UIKeyInputDownArrow])
+        return 'B';
+    if ([key isEqualToString:UIKeyInputRightArrow])
+        return 'C';
+    if ([key isEqualToString:UIKeyInputLeftArrow])
+        return 'D';
+    return 0;
+}
+
 static const char *alphabet = "abcdefghijklmnopqrstuvwxyz";
 static const char *controlKeys = "abcdefghijklmnopqrstuvwxyz@^26-=[]\\ ";
 static const char *metaKeys = "abcdefghijklmnopqrstuvwxyz0123456789-=[]\\;',./";
@@ -583,6 +616,9 @@ static const char *metaKeys = "abcdefghijklmnopqrstuvwxyz0123456789-=[]\\;',./";
     for (NSString *specialKey in @[UIKeyInputEscape, UIKeyInputUpArrow, UIKeyInputDownArrow,
                                    UIKeyInputLeftArrow, UIKeyInputRightArrow, @"\t"]) {
         [self addKey:specialKey withModifiers:0];
+    }
+    for (NSString *specialKey in @[UIKeyInputUpArrow, UIKeyInputDownArrow, UIKeyInputLeftArrow, UIKeyInputRightArrow, @"\t"]) {
+        [self addKey:specialKey withModifiers:UIKeyModifierShift];
     }
     if (UserPreferences.shared.capsLockMapping != CapsLockMapNone) {
         if (@available(iOS 13, *)); else {
