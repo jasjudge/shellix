@@ -401,6 +401,16 @@
 - (void)keyboardDidSomething:(NSNotification *)notification {
     if (self.ignoreKeyboardMotion)
         return;
+    // Laying out the terminal can make the keyboard send another notification right away. Don't start over inside it.
+    static BOOL busy = NO;
+    if (busy)
+        return;
+    busy = YES;
+    [self keyboardChanged:notification];
+    busy = NO;
+}
+
+- (void)keyboardChanged:(NSNotification *)notification {
 
     CGRect screenKeyboardFrame = [notification.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
     // notification.object is nil before iOS 16.1 and the correct UIScreen after iOS 16.1
@@ -427,12 +437,17 @@
     if (self.barView.contentOffset != 0)
         pad = self.foldPadding;
     // NSLog(@"pad %f", pad);
+    BOOL padChanged = pad != self.keyboardPadding;
     self.keyboardPadding = pad;
     [self scheduleKeyboardPaddingCorrection];
 
     BOOL initialLayout = self.termView.needsUpdateConstraints;
     [self.view setNeedsUpdateConstraints];
-    if (!initialLayout) {
+    // Only animate when the keyboard really moved while Shellix is on screen. When Shellix comes back from the background,
+    // iOS sends keyboard notifications while it resizes the window, and laying out the terminal right then could keep the
+    // app busy until iOS ended it. The normal layout that follows takes care of it then.
+    BOOL active = UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
+    if (!initialLayout && padChanged && active) {
         // if initial layout hasn't happened yet, the terminal view is going to be at a really weird place, so animating it is going to look really bad
         NSNumber *interval = notification.userInfo[UIKeyboardAnimationDurationUserInfoKey];
         NSNumber *curve = notification.userInfo[UIKeyboardAnimationCurveUserInfoKey];
