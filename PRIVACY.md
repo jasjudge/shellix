@@ -19,7 +19,7 @@ Your files, settings, installed programs, and SSH keys are stored on your device
 Shellix doesn't use your location, camera, microphone, contacts, or photo library.
 
 - **Local network** is used when programs connect to other devices on your network.
-- **The clipboard** is used when you copy or paste, or when a program in Shellix reads or writes `/dev/clipboard`.
+- **The clipboard** is used when you copy or paste, or when a program in Shellix reads or writes it.
 - **Files and folders from other apps** can only be used after you choose them.
 
 ## TestFlight and the App Store

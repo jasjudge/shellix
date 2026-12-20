@@ -4,6 +4,8 @@
 #include "fs/dyndev.h"
 #include "kernel/errno.h"
 #include "debug.h"
+#include "fs/proc/shellix.h"
+#import "PasteboardDevice.h"
 
 /**
  * buffer is dynamically sized buffer of size buffer_cap
@@ -46,7 +48,7 @@ static const char *get_data(clip_fd *fd, size_t *len) {
     }
 
     NSString __autoreleasing *contents = UIPasteboard.generalPasteboard.string;
-    *len = contents.length;
+    *len = [contents lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
     return contents.UTF8String;
 }
 
@@ -78,9 +80,11 @@ static int realloc_to_fit(clip_fd* fd, size_t fit_len) {
 
 // buffer => UIPasteboard
 static int clipboard_write_sync(clip_fd *fd) {
-    if (fd_priv(fd).buffer == NULL) {
+    // Don't write back what was only read: it would replace pictures and formatted text with plain text
+    if (fd_priv(fd).buffer == NULL || !fd_priv(fd).dirty) {
         return 0;
     }
+    fd_priv(fd).dirty = false;
 
     void *data = fd_priv(fd).buffer;
     size_t len = fd_priv(fd).buffer_len;
@@ -109,7 +113,7 @@ static ssize_t clipboard_read_sync(clip_fd *fd) {
     }
 
     @autoreleasepool {
-        size_t len;
+        size_t len = 0;
         const void *data = get_data(fd, &len);
 
         // Make sure size is still INITIAL_BUFFER_CAP based
@@ -117,7 +121,8 @@ static ssize_t clipboard_read_sync(clip_fd *fd) {
             return _ENOMEM;
         }
 
-        memcpy(fd_priv(fd).buffer, data, len);
+        if (data != NULL)
+            memcpy(fd_priv(fd).buffer, data, len);
         fd_priv(fd).buffer_len = len;
 
         return len;
@@ -174,6 +179,7 @@ static ssize_t clipboard_write(clip_fd *fd, const void *buf, size_t bufsize) {
     memcpy(fd_priv(fd).buffer + fd->offset, buf, bufsize);
     fd->offset += bufsize;
     fd_priv(fd).buffer_len = new_len;
+    fd_priv(fd).dirty = true;
 
     return bufsize;
 }
@@ -250,3 +256,71 @@ struct dev_ops clipboard_dev = {
     .fd.close = clipboard_close,
     .fd.fsync = clipboard_write_sync,
 };
+
+#pragma mark /proc/ish/clipboard
+
+static bool has_image(void) {
+    @autoreleasepool {
+        return UIPasteboard.generalPasteboard.hasImages;
+    }
+}
+
+static bool has_text(void) {
+    @autoreleasepool {
+        return UIPasteboard.generalPasteboard.hasStrings;
+    }
+}
+
+static NSData *png_from_pasteboard(void) {
+    UIPasteboard *pasteboard = UIPasteboard.generalPasteboard;
+    if (!pasteboard.hasImages)
+        return nil;
+    NSData *png = [pasteboard dataForPasteboardType:@"public.png"];
+    if (png != nil)
+        return png;
+    UIImage *image = pasteboard.image;
+    if (image == nil)
+        return nil;
+    if (image.imageOrientation != UIImageOrientationUp) {
+        // PNG files don't say which way is up, so turn the picture itself
+        UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];
+        format.scale = image.scale;
+        image = [[[UIGraphicsImageRenderer alloc] initWithSize:image.size format:format] imageWithActions:^(UIGraphicsImageRendererContext *context) {
+            [image drawInRect:CGRectMake(0, 0, image.size.width, image.size.height)];
+        }];
+    }
+    return UIImagePNGRepresentation(image);
+}
+
+// The picture is kept, because it's read in parts, and iOS can ask the user every time the clipboard is read
+static ssize_t read_image(char *buf, size_t size, off_t off) {
+    static NSObject *imageLock;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        imageLock = [NSObject new];
+    });
+    static NSData *image;
+    static NSInteger imageChangeCount = -1;
+    @autoreleasepool {
+        @synchronized (imageLock) {
+            NSInteger changeCount = UIPasteboard.generalPasteboard.changeCount;
+            if (off == 0 && (image == nil || changeCount != imageChangeCount)) {
+                image = png_from_pasteboard();
+                imageChangeCount = changeCount;
+            }
+            if (image == nil)
+                return -1;
+            if (off < 0 || (NSUInteger) off >= image.length)
+                return 0;
+            size = MIN(size, image.length - (NSUInteger) off);
+            [image getBytes:buf range:NSMakeRange((NSUInteger) off, size)];
+            return size;
+        }
+    }
+}
+
+void ClipboardInstall(void) {
+    proc_shellix_clipboard_has_image = has_image;
+    proc_shellix_clipboard_has_text = has_text;
+    proc_shellix_clipboard_read_image = read_image;
+}

@@ -447,7 +447,11 @@ static const CGFloat PROGRAM_SCROLL_HEIGHT = 1000000;
 - (void)paste:(id)sender {
     NSString *string = UIPasteboard.generalPasteboard.string;
     if (string) {
-        [self insertText:string];
+        self.markedText = nil;
+        [self.terminal paste:string];
+    } else if (UIPasteboard.generalPasteboard.hasImages) {
+        // Programs get the name of a file with the picture, like when a file is dropped on other terminals
+        [self.terminal paste:@"/proc/ish/clipboard.png"];
     }
 }
 

@@ -27,6 +27,9 @@ char *(*get_documents_directory)(void);
 int (*proc_shellix_keepalive_control)(const char *data, size_t size);
 void (*proc_shellix_keepalive_describe)(char *buf, size_t size);
 int (*proc_shellix_share)(const char *host_dir);
+bool (*proc_shellix_clipboard_has_image)(void);
+bool (*proc_shellix_clipboard_has_text)(void);
+ssize_t (*proc_shellix_clipboard_read_image)(char *buf, size_t size, off_t off);
 void (*proc_shellix_report_name)(char *buf, size_t size);
 int (*proc_shellix_report_write)(const char *data, size_t size, off_t off);
 
@@ -321,6 +324,23 @@ static ssize_t proc_shellix_write_share(struct proc_entry *UNUSED(entry), struct
     return (ssize_t) data->size;
 }
 
+// What can be pasted, with the names that xclip uses
+static int proc_shellix_show_clipboard(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+    if (proc_shellix_clipboard_has_image == NULL)
+        return _ENOTSUP;
+    if (proc_shellix_clipboard_has_image())
+        proc_printf(buf, "image/png\n");
+    if (proc_shellix_clipboard_has_text())
+        proc_printf(buf, "UTF8_STRING\ntext/plain\n");
+    return 0;
+}
+static ssize_t proc_shellix_pread_clipboard_image(struct proc_entry *UNUSED(entry), struct proc_data *data, off_t off) {
+    if (proc_shellix_clipboard_read_image == NULL)
+        return _ENOTSUP;
+    ssize_t n = proc_shellix_clipboard_read_image(data->data, data->size, off);
+    return n < 0 ? _ENODATA : n;
+}
+
 static int proc_shellix_show_report(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
     if (proc_shellix_report_name == NULL)
         return _ENOTSUP;
@@ -342,6 +362,8 @@ static ssize_t proc_shellix_write_report(struct proc_entry *UNUSED(entry), struc
 }
 
 struct proc_children proc_shellix_children = PROC_CHILDREN({
+    {"clipboard", .show = proc_shellix_show_clipboard},
+    {"clipboard.png", .pread = proc_shellix_pread_clipboard_image},
     {"colors", .show = proc_shellix_show_colors},
     {".defaults", S_IFDIR, .readdir = proc_shellix_underlying_defaults_readdir},
     {"defaults", S_IFDIR, .readdir = proc_shellix_defaults_readdir},

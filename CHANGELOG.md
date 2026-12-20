@@ -7,6 +7,10 @@ Changes made in this fork by [jasjudge](https://github.com/jasjudge), compared t
 - Scrolling works in programs that use the whole screen, like `vim`, `tmux` and `htop`. Swiping only moved over lines that Shellix had kept from the program's screen, which were old and new text mixed together. Now the program gets mouse wheel events if it asked for them, and arrow keys otherwise, like in other terminals. What was in the terminal before the program started is kept apart and comes back when it ends. When iOS stopped the terminal's display in the background, a program that had been running for a long time could come back in the wrong mode, which is fixed too.
 - Connecting to a unix socket returns right away, like on Linux. It waited until the other side accepted the connection, and nothing could stop it, not even `kill -9`. Programs that connect to themselves froze, and so did ones that connect a datagram socket.
 - Shellix doesn't crash anymore when a background program ends after the shell that started it, for example one started with `&` before leaving the shell. Programs get `SIGHUP` when their terminal is closed, or when the shell ends while they're in the foreground.
+- Tapping works in programs that use the mouse, for example to choose an answer or press a button. Programs only got the end of a tap, so nothing happened.
+- Pictures can be pasted. The Paste button gives programs the name of a file with the picture, `/proc/ish/clipboard.png`, and there's an `xclip` command that copies and pastes text and pastes pictures, for programs that use it.
+- Pasting tells programs that the text was pasted if they asked for it (bracketed paste), so a shell or an editor doesn't run or indent every line.
+- Reading `/dev/clipboard` doesn't cut off text with accents or emoji anymore, and doesn't replace what's on the clipboard with plain text.
 - `pwrite` on a file that was opened with `O_APPEND` adds to the end, like on Linux. It overwrote what was already there, which could damage files such as logs.
 - Reading a file in `/proc` with the shell's `read` command works. It waited forever, because `poll` never said that the file was ready.
 - Shellix doesn't crash anymore after programs have used about 1000 unix sockets. The name of the real socket didn't fit in its buffer.
@@ -245,6 +249,8 @@ Changes made in this fork by [jasjudge](https://github.com/jasjudge), compared t
 - `app/NSObject+SaneKVO.m`
 - `app/PassthroughView.h`
 - `app/PassthroughView.m`
+- `app/PasteboardDevice.h`
+- `app/PasteboardDevice.m`
 - `app/PasteboardDeviceLinux.c` (removed)
 - `app/ProgressReportViewController.h`
 - `app/ProgressReportViewController.m`

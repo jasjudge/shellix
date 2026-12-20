@@ -118,6 +118,8 @@ struct fd {
             size_t buffer_cap;
             // length of actual data stored in the buffer
             size_t buffer_len;
+            // whether something was written to the buffer that the clipboard doesn't have yet
+            bool dirty;
         } clipboard;
 
         // can fit anything in here

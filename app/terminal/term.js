@@ -61,11 +61,13 @@ let oldProps = {};
 function syncProp(name, value) {
     if (oldProps[name] !== value)
         native.propUpdate(name, value);
+    oldProps[name] = value;
 }
 let decoder = new TextDecoder();
 exports.write = (data) => {
     term.io.writeUTF16(decoder.decode(lib.codec.stringToCodeUnitArray(data)));
     syncProp('applicationCursor', term.keyboard.applicationCursor);
+    syncProp('bracketedPaste', term.options_.bracketedPaste);
     if (primaryScrollback !== null && term.scrollbackRows_.length > 200)
         realClearScrollback.call(term); // can't be reached, so don't let it grow
     syncScrollMode();
@@ -113,7 +115,9 @@ term.scrollPort_.screen_.addEventListener('blur', (e) => {
         e.stopPropagation();
     }
 }, {capture: true});
-term.scrollPort_.screen_.addEventListener('mousedown', (e) => {
+// On the whole document, because hterm puts an invisible element outside of the screen where a program got a click, and the
+// next tap there would hide the keyboard
+term.document_.addEventListener('mousedown', (e) => {
     // Taps while there is a selection should be left to the selection view
     if ((document.getSelection().rangeCount != 0) &&
         (!document.getSelection().isCollapsed)) return;
@@ -214,6 +218,15 @@ hterm.Terminal.prototype.clearScrollback = function() {
     if (primaryScrollback !== null)
         primaryScrollback.length = 0;
     realClearScrollback.call(this);
+};
+
+// hterm does this when a program gets a mouse click. It fails when nothing was ever selected, which is normal on iOS, and
+// then the program only gets the end of the click.
+const {prototype: selectionPrototype} = term.document_.defaultView.Selection;
+const realCollapseToEnd = selectionPrototype.collapseToEnd;
+selectionPrototype.collapseToEnd = function() {
+    if (this.rangeCount != 0)
+        realCollapseToEnd.call(this);
 };
 
 // When a program asked for mouse events or uses the alternate screen, scrolling is up to the program. Native code then

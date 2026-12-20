@@ -23,6 +23,7 @@ struct tty;
 
 - (int)sendOutput:(const void *)buf length:(int)len;
 - (void)sendInput:(NSData *)input;
+- (void)paste:(NSString *)text;
 
 - (NSString *)arrow:(char)direction;
 

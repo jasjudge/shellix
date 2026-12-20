@@ -303,6 +303,7 @@ void NetworkReachabilityCallback(SCNetworkReachabilityRef target, SCNetworkReach
     uname_version = strdup([NSString stringWithFormat:@"%@ %@ %@", shellixVersion, UIDevice.currentDevice.systemName, UIDevice.currentDevice.systemVersion].UTF8String);
     KeepAliveInstall();
     ShareInstall();
+    ClipboardInstall();
     DebugReportInstall();
     // this defaults key is set when taking app store screenshots
     extern const char *uname_hostname_override;

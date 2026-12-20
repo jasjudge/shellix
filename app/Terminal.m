@@ -37,6 +37,8 @@ typedef struct tty *tty_t;
 @property DelayedUITask *scrollToBottomTask;
 
 @property BOOL applicationCursor;
+// The program wants to know what was pasted, so that it doesn't run every line of it, for example
+@property BOOL bracketedPaste;
 
 @property NSNumber *terminalsKey;
 @property NSUUID *uuid;
@@ -274,6 +276,17 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
     tty_input(self.tty, input.bytes, input.length, 0);
     [self.webView evaluateJavaScript:@"exports.setUserGesture()" completionHandler:nil];
     [self.scrollToBottomTask schedule];
+}
+
+- (void)paste:(NSString *)text {
+    text = [text stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\r"];
+    text = [text stringByReplacingOccurrencesOfString:@"\n" withString:@"\r"];
+    if (self.bracketedPaste) {
+        // The text must not be able to end the paste by itself
+        text = [text stringByReplacingOccurrencesOfString:@"\x1b" withString:@""];
+        text = [NSString stringWithFormat:@"\x1b[200~%@\x1b[201~", text];
+    }
+    [self sendInput:[text dataUsingEncoding:NSUTF8StringEncoding]];
 }
 
 - (void)scrollToBottom {

@@ -159,6 +159,35 @@ static const char *share_script =
     "    exit 1\n"
     "fi\n";
 
+static const char xclip_script[] =
+    "#!/bin/sh\n"
+    "# Added by Shellix. Works like xclip, but with the clipboard of iOS, for programs that use xclip to\n"
+    "# copy and paste. See /dev/clipboard, /proc/ish/clipboard and /proc/ish/clipboard.png.\n"
+    "mode=in\n"
+    "target=\n"
+    "while [ $# -gt 0 ]; do\n"
+    "    case \"$1\" in\n"
+    "        -o|-out) mode=out ;;\n"
+    "        -i|-in) mode=in ;;\n"
+    "        -t|-target) target=$2; shift ;;\n"
+    "        -se*|-d|-di*|-l|-lo*) shift ;;\n"
+    "        -h|-help|--help) echo 'usage: xclip [-i] [FILE...]          copy text'; echo '       xclip -o [-t image/png]      paste text, or a picture'; exit 0 ;;\n"
+    "        -*) ;;\n"
+    "        *) break ;;\n"
+    "    esac\n"
+    "    [ $# -gt 0 ] && shift\n"
+    "done\n"
+    "case \"$mode $target\" in\n"
+    "    'out TARGETS') echo TARGETS; exec cat /proc/ish/clipboard ;;\n"
+    "    'out image/png')\n"
+    "        if grep -q image/png /proc/ish/clipboard; then exec cat /proc/ish/clipboard.png; fi ;;\n"
+    "    'out '|'out UTF8_STRING'|'out STRING'|'out TEXT'|'out text/plain'*)\n"
+    "        if grep -q UTF8_STRING /proc/ish/clipboard; then exec cat /dev/clipboard; fi ;;\n"
+    "    'in '|'in UTF8_STRING'|'in STRING'|'in TEXT'|'in text/plain'*) cat -- \"$@\" > /dev/clipboard; exit ;;\n"
+    "esac\n"
+    "echo \"Error: target ${target:-STRING} not available\" >&2\n"
+    "exit 1\n";
+
 // Adds a command, unless there's already something with that name. If it's an older
 // version of the same script that wasn't changed, it's replaced.
 static void install_command_replacing(const char *path, const char *script, const char *old) {
@@ -179,6 +208,7 @@ static void FsInstallCommands(void) {
     install_command_replacing("/bin/la", la_script, la_script_1);
     install_command("/bin/keepalive", keepalive_script);
     install_command("/bin/share", share_script);
+    install_command("/bin/xclip", xclip_script);
 }
 
 void FsInitialize(void) {
