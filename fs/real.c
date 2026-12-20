@@ -203,6 +203,19 @@ ssize_t realfs_pread(struct fd *fd, void *buf, size_t bufsize, off_t off) {
 
 ssize_t realfs_pwrite(struct fd *fd, const void *buf, size_t bufsize, off_t off) {
     ssize_t res;
+#if defined(__APPLE__)
+    // On Linux, files opened with O_APPEND are only ever added to, also by pwrite. On iOS, pwrite would overwrite what's
+    // there. write adds to the end, but it also moves the position, which pwrite doesn't.
+    int flags = fcntl(fd->real_fd, F_GETFL);
+    if (off >= 0 && flags >= 0 && (flags & O_APPEND)) {
+        off_t position = lseek(fd->real_fd, 0, SEEK_CUR);
+        if (position >= 0) {
+            res = realfs_write(fd, buf, bufsize);
+            lseek(fd->real_fd, position, SEEK_SET);
+            return res;
+        }
+    }
+#endif
     do {
         res = pwrite(fd->real_fd, buf, bufsize, off);
     } while (res < 0 && errno == EINTR);

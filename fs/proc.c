@@ -4,6 +4,7 @@
 #include "kernel/calls.h"
 #include "kernel/fs.h"
 #include "fs/proc.h"
+#include "fs/poll.h"
 #include "fs/path.h"
 
 static int proc_lookup(const char *path, struct proc_entry *entry) {
@@ -237,10 +238,16 @@ static int proc_close(struct fd *fd) {
     return 0;
 }
 
+// There's nothing to wait for. The read command of the shell asks this first, and would wait forever.
+static int proc_poll(struct fd *UNUSED(fd)) {
+    return POLL_READ | POLL_WRITE;
+}
+
 const struct fd_ops procfs_fdops = {
     .pread = proc_pread,
     .pwrite = proc_pwrite,
     .lseek = proc_seek,
+    .poll = proc_poll,
     .readdir = proc_readdir,
     .close = proc_close,
 };

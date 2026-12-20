@@ -795,6 +795,42 @@ static void test_many_unix_sockets(void) {
 }
 
 // ---------------------------------------------------------------------------
+// pwrite overwrote the start of files that were opened for appending
+// ---------------------------------------------------------------------------
+static void test_append_pwrite(void) {
+    section("pwrite() with O_APPEND");
+    const char *path = "/tmp/regress_append";
+    unlink(path);
+    int fd = open(path, O_RDWR | O_CREAT | O_APPEND, 0644), other = open(path, O_RDWR);
+    char buf[32] = "";
+    struct iovec parts[2] = {{"C", 1}, {"D", 1}};
+    write(fd, "12345", 5);
+    lseek(fd, 1, SEEK_SET);
+    check(pwrite(fd, "AB", 2, 0) == 2 && pread(other, buf, 31, 0) == 7 && strcmp(buf, "12345AB") == 0, "pwrite adds to the end");
+    check(pwritev(fd, parts, 2, 0) == 2 && pread(other, buf, 31, 0) == 9 && strcmp(buf, "12345ABCD") == 0, "and pwritev");
+    check(lseek(fd, 0, SEEK_CUR) == 1, "and the position stays the same");
+    check(pwrite(other, "x", 1, 0) == 1 && pread(other, buf, 31, 0) == 9 && buf[0] == 'x', "other files are written at the position");
+    fcntl(other, F_SETFL, O_APPEND);
+    check(pwrite(other, "E", 1, 0) == 1 && pread(other, buf, 31, 0) == 10 && buf[9] == 'E', "O_APPEND set with fcntl");
+    fcntl(other, F_SETFL, 0);
+    check(pwrite(other, "y", 1, 0) == 1 && pread(other, buf, 31, 0) == 10 && buf[0] == 'y', "and removed again");
+    close(fd);
+    close(other);
+    unlink(path);
+}
+
+// ---------------------------------------------------------------------------
+// poll() never said that files in /proc can be read, so the shell's read command
+// waited forever
+// ---------------------------------------------------------------------------
+static void test_proc_poll(void) {
+    section("poll() on files in /proc");
+    struct pollfd p = {.fd = open("/proc/uptime", O_RDONLY), .events = POLLIN};
+    check(poll(&p, 1, 1000) == 1 && (p.revents & POLLIN), "/proc/uptime can be read");
+    close(p.fd);
+}
+
+// ---------------------------------------------------------------------------
 // struct rusage had the layout of 32-bit systems, and most of it was never set
 // ---------------------------------------------------------------------------
 static void test_rusage(void) {
@@ -1193,6 +1229,8 @@ int main(int argc, char **argv) {
     test_child_cpu_time();
     test_file_locks(file);
     test_many_unix_sockets();
+    test_append_pwrite();
+    test_proc_poll();
     test_rusage();
     test_hidden_files(dir);
     test_seqpacket_close();
