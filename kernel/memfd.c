@@ -1,4 +1,5 @@
 #include <string.h>
+#include "kernel/inotify.h"
 #include "kernel/calls.h"
 #include "kernel/fs.h"
 #include "fs/fd.h"
@@ -27,9 +28,13 @@ struct fd *memfd_open(int mode) {
     for (size_t i = 0; i < array_size(dirs) && IS_ERR(fd); i++) {
         char path[60];
         snprintf(path, sizeof(path), "%s/.memfd-%d-%u", dirs[i], current->pid, counter++);
+        inotify_set_quiet(true);
         fd = generic_open(path, O_RDWR_ | O_CREAT_ | O_EXCL_, mode);
-        if (!IS_ERR(fd))
+        if (!IS_ERR(fd)) {
+            fd->no_events = true;
             generic_unlinkat(AT_PWD, path);
+        }
+        inotify_set_quiet(false);
     }
     return fd;
 }
@@ -70,6 +75,10 @@ int memfd_get_seals(struct fd *fd) {
     if (!fd->is_memfd)
         return _EINVAL;
     return fd->seals;
+}
+
+bool memfd_is_sealed(struct fd *fd) {
+    return fd->is_memfd && fd->seals & (F_SEAL_WRITE_|F_SEAL_FUTURE_WRITE_);
 }
 
 int memfd_add_seals(struct fd *fd, dword_t seals) {

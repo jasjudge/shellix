@@ -8,6 +8,7 @@
 #import <UIKit/UIKit.h>
 #import <WebKit/WebKit.h>
 
+#include "misc.h"
 struct tty;
 
 @interface Terminal : NSObject
@@ -24,6 +25,8 @@ struct tty;
 - (int)sendOutput:(const void *)buf length:(int)len;
 - (void)sendInput:(NSData *)input;
 - (void)paste:(NSString *)text;
+// Who runs the program that's in the foreground
+@property (readonly) uid_t_ foregroundUser;
 
 - (NSString *)arrow:(char)direction;
 

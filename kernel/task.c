@@ -76,6 +76,8 @@ struct task *task_create_(struct task *parent) {
     pid->task = task;
     // Copied from the parent above; a new task has not begun exiting.
     atomic_store(&task->exit_started, false);
+    task->has_cpu_thread = false;
+    task->rusage_counted = false;
 
     // Invalidate exclusive monitor after copying parent state.
     // Child must not inherit parent's LDXR reservation, as any context
@@ -90,11 +92,6 @@ struct task *task_create_(struct task *parent) {
 
     // Initialize blocking state for deadlock detection.
     task->blocking = false;
-    {
-        struct timespec _ts;
-        clock_gettime(CLOCK_MONOTONIC, &_ts);
-        task->last_unblocked_ns = (uint64_t)_ts.tv_sec * 1000000000ULL + _ts.tv_nsec;
-    }
     list_init(&task->children);
     list_init(&task->siblings);
     if (parent != NULL) {
@@ -250,6 +247,10 @@ void task_run_current(void) {
 
 static void *task_thread(void *vtask) {
     current = vtask;
+    lock(&pids_lock);
+    current->cpu_thread = pthread_self();
+    current->has_cpu_thread = true;
+    unlock(&pids_lock);
     update_thread_name();
     task_run_current();
     die("task_thread returned"); // above function call should never return

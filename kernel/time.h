@@ -7,6 +7,7 @@ dword_t sys_stime(addr_t time);
 #define CLOCK_REALTIME_ 0
 #define CLOCK_MONOTONIC_ 1
 #define CLOCK_PROCESS_CPUTIME_ID_ 2
+#define CLOCK_THREAD_CPUTIME_ID_ 3
 #define CLOCK_MONOTONIC_RAW_ 4
 #define CLOCK_REALTIME_COARSE_ 5
 #define CLOCK_MONOTONIC_COARSE_ 6
@@ -60,10 +61,10 @@ struct itimerspec_ {
 };
 
 struct tms_ {
-    clock_t_ tms_utime;  /* user time */
-    clock_t_ tms_stime;  /* system time */
-    clock_t_ tms_cutime; /* user time of children */
-    clock_t_ tms_cstime; /* system time of children */
+    sqword_t tms_utime;  /* user time */
+    sqword_t tms_stime;  /* system time */
+    sqword_t tms_cutime; /* user time of children */
+    sqword_t tms_cstime; /* system time of children */
 };
 
 int_t sys_setitimer(int_t which, addr_t new_val, addr_t old_val);
@@ -77,7 +78,7 @@ fd_t sys_timerfd_create(int_t clockid, int_t flags);
 int_t sys_timerfd_settime(fd_t f, int_t flags, addr_t new_value_addr, addr_t old_value_addr);
 int_t sys_timerfd_gettime(fd_t f, addr_t curr_value_addr);
 
-dword_t sys_times(addr_t tbuf);
+sqword_t sys_times(addr_t tbuf);
 dword_t sys_nanosleep(addr_t req, addr_t rem);
 dword_t sys_clock_nanosleep(dword_t clock, dword_t flags, addr_t req, addr_t rem);
 dword_t sys_gettimeofday(addr_t tv, addr_t tz);

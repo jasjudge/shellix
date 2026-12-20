@@ -5,6 +5,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include "kernel/inotify.h"
 #include "kernel/calls.h"
 #include "fs/fd.h"
 #include "fs/inode.h"
@@ -485,6 +486,7 @@ static int unix_socket_get(const char *path_raw, struct fd *bind_fd, uint32_t *s
             err = mount->fs->mknod(mount, path, S_IFSOCK | mode, 0);
             if (err < 0)
                 goto out;
+            inotify_name_event(mount, path, IN_CREATE_, 0);
             err = mount->fs->stat(mount, path, &stat);
             if (err < 0)
                 goto out;
@@ -787,6 +789,9 @@ int_t sys_connect(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
                    current->pid, current->comm, sock_fd, ce);
         }
         errno = ce;
+        // The file is there (sockaddr_read checked), but the program that made it is gone
+        if (ce == ENOENT && sock->socket.domain == AF_LOCAL_)
+            return _ECONNREFUSED;
         return errno_map();
     }
 
@@ -1111,6 +1116,9 @@ static int sock_check_send(struct fd *sock, int flags) {
 // the other end is full, the host says ENOBUFS right away. Returns 0 after
 // waiting a bit, to try again, or an error.
 static int sock_send_failed(struct fd *sock, int flags) {
+    // The file is there (sockaddr_read checked), but the program that made it is gone
+    if (errno == ENOENT && sock->socket.domain == AF_LOCAL_)
+        return _ECONNREFUSED;
     if (!sock_is_seqpacket(sock) || errno != ENOBUFS)
         return errno_map();
     if (sock->flags & O_NONBLOCK_ || flags & MSG_DONTWAIT_)

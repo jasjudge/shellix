@@ -2,9 +2,12 @@
 #import <UIKit/UIKit.h>
 #include "fs/poll.h"
 #include "fs/dyndev.h"
+#include "fs/path.h"
 #include "kernel/errno.h"
 #include "debug.h"
 #include "fs/proc/shellix.h"
+#include "kernel/calls.h"
+#include "kernel/task.h"
 #import "PasteboardDevice.h"
 
 /**
@@ -257,7 +260,7 @@ struct dev_ops clipboard_dev = {
     .fd.fsync = clipboard_write_sync,
 };
 
-#pragma mark /proc/ish/clipboard
+#pragma mark Files in /proc/ish
 
 static bool has_image(void) {
     @autoreleasepool {
@@ -292,35 +295,119 @@ static NSData *png_from_pasteboard(void) {
     return UIImagePNGRepresentation(image);
 }
 
-// The picture is kept, because it's read in parts, and iOS can ask the user every time the clipboard is read
-static ssize_t read_image(char *buf, size_t size, off_t off) {
-    static NSObject *imageLock;
+// What's on the clipboard can be read as a file if it's one of these, in order of preference
+static const struct {
+    __unsafe_unretained NSString *extension, *type;
+} FILE_TYPES[] = {
+    {@"gif", @"com.compuserve.gif"}, // before the others, because those don't move
+    {@"png", @"public.png"},
+    {@"jpg", @"public.jpeg"},
+    {@"webp", @"org.webmproject.webp"},
+    {@"pdf", @"com.adobe.pdf"},
+};
+
+static NSData *file_from_pasteboard(NSString *extension) {
+    if ([extension isEqualToString:@"png"])
+        return png_from_pasteboard(); // can convert
+    for (int i = 0; i < sizeof(FILE_TYPES)/sizeof(FILE_TYPES[0]); i++) {
+        if ([extension isEqualToString:FILE_TYPES[i].extension] &&
+                [UIPasteboard.generalPasteboard containsPasteboardTypes:@[FILE_TYPES[i].type]])
+            return [UIPasteboard.generalPasteboard dataForPasteboardType:FILE_TYPES[i].type];
+    }
+    return nil;
+}
+
+// The file is kept, because it's read in parts, and iOS can ask the user every time the clipboard is read
+static ssize_t read_file(const char *extension, char *buf, size_t size, off_t off) {
+    static NSObject *fileLock;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        imageLock = [NSObject new];
+        fileLock = [NSObject new];
     });
-    static NSData *image;
-    static NSInteger imageChangeCount = -1;
+    static NSData *file;
+    static NSString *fileExtension;
+    static NSInteger fileChangeCount = -1;
     @autoreleasepool {
-        @synchronized (imageLock) {
+        @synchronized (fileLock) {
             NSInteger changeCount = UIPasteboard.generalPasteboard.changeCount;
-            if (off == 0 && (image == nil || changeCount != imageChangeCount)) {
-                image = png_from_pasteboard();
-                imageChangeCount = changeCount;
-            }
-            if (image == nil)
+            NSString *wanted = @(extension);
+            bool same = [wanted isEqualToString:fileExtension];
+            if (off == 0 && (file == nil || !same || changeCount != fileChangeCount)) {
+                file = file_from_pasteboard(wanted);
+                fileExtension = wanted;
+                fileChangeCount = changeCount;
+            } else if (!same) {
                 return -1;
-            if (off < 0 || (NSUInteger) off >= image.length)
+            }
+            if (file == nil)
+                return -1;
+            if (off < 0 || (NSUInteger) off >= file.length)
                 return 0;
-            size = MIN(size, image.length - (NSUInteger) off);
-            [image getBytes:buf range:NSMakeRange((NSUInteger) off, size)];
+            size = MIN(size, file.length - (NSUInteger) off);
+            [file getBytes:buf range:NSMakeRange((NSUInteger) off, size)];
             return size;
         }
     }
 }
 
+static NSString *home_directory(uid_t_ uid) {
+    NSString *home = @"/root";
+    struct fd *fd = generic_open("/etc/passwd", O_RDONLY_, 0);
+    if (IS_ERR(fd))
+        return home;
+    NSMutableData *data = [NSMutableData new];
+    char buf[4096];
+    ssize_t n;
+    while (data.length < 1 << 20 && (n = fd->ops->read(fd, buf, sizeof(buf))) > 0)
+        [data appendBytes:buf length:n];
+    fd_close(fd);
+    NSString *passwd = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    for (NSString *line in [passwd componentsSeparatedByString:@"\n"]) {
+        NSArray<NSString *> *fields = [line componentsSeparatedByString:@":"];
+        if (fields.count >= 7 && fields[2].length != 0 && (uid_t_) fields[2].longLongValue == uid && [fields[5] hasPrefix:@"/"])
+            return fields[5];
+    }
+    return home;
+}
+
+NSString *ClipboardFilePath(uid_t_ uid) {
+    NSString *extension = nil;
+    for (int i = 0; i < sizeof(FILE_TYPES)/sizeof(FILE_TYPES[0]) && extension == nil; i++) {
+        if ([UIPasteboard.generalPasteboard containsPasteboardTypes:@[FILE_TYPES[i].type]])
+            extension = FILE_TYPES[i].extension;
+    }
+    if (extension == nil && UIPasteboard.generalPasteboard.hasImages)
+        extension = @"png"; // another kind of picture, which read_file converts
+    if (extension == nil)
+        return nil;
+    NSString *name = [@"clipboard." stringByAppendingString:extension];
+    NSString *target = [@"/proc/ish" stringByAppendingPathComponent:name];
+
+    struct task *old_current = current;
+    lock(&pids_lock);
+    current = pid_get_task(1);
+    unlock(&pids_lock);
+    if (current == NULL) {
+        current = old_current;
+        return target;
+    }
+    NSString *path = [home_directory(uid) stringByAppendingPathComponent:name];
+    int err = generic_symlinkat(target.UTF8String, AT_PWD, path.UTF8String);
+    if (err == _EEXIST) {
+        // Leave it alone if it's a file of the user
+        char link[MAX_PATH];
+        ssize_t size = generic_readlinkat(AT_PWD, path.UTF8String, link, sizeof(link) - 1);
+        if (size >= 0) {
+            link[size] = '\0';
+            err = strcmp(link, target.UTF8String) == 0 ? 0 : _EEXIST;
+        }
+    }
+    current = old_current;
+    return err < 0 ? target : path;
+}
+
 void ClipboardInstall(void) {
     proc_shellix_clipboard_has_image = has_image;
     proc_shellix_clipboard_has_text = has_text;
-    proc_shellix_clipboard_read_image = read_image;
+    proc_shellix_clipboard_read_file = read_file;
 }

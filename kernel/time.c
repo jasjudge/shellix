@@ -66,11 +66,11 @@ dword_t sys_clock_gettime(dword_t clock, addr_t tp) {
     STRACE("clock_gettime(%d, 0x%x)", clock, tp);
 
     struct timespec ts;
-    if (clock == CLOCK_PROCESS_CPUTIME_ID_) {
-        // FIXME this is thread usage, not process usage
-        struct rusage_ rusage = rusage_get_current();
-        ts.tv_sec = rusage.utime.sec;
-        ts.tv_nsec = rusage.utime.usec * 1000;
+    if (clock == CLOCK_PROCESS_CPUTIME_ID_ || clock == CLOCK_THREAD_CPUTIME_ID_) {
+        struct rusage_ rusage = clock == CLOCK_THREAD_CPUTIME_ID_ ? rusage_get_current() : rusage_get_group();
+        ts.tv_sec = rusage.utime.sec + rusage.stime.sec;
+        ts.tv_nsec = (rusage.utime.usec + rusage.stime.usec) * 1000;
+        ts = timespec_normalize(ts);
     } else {
         clockid_t clock_id;
         if (clockid_to_real(clock, &clock_id)) return _EINVAL;
@@ -89,13 +89,14 @@ dword_t sys_clock_gettime(dword_t clock, addr_t tp) {
 
 dword_t sys_clock_getres(dword_t clock, addr_t res_addr) {
     STRACE("clock_getres(%d, %#x)", clock, res_addr);
-    clockid_t clock_id;
-    if (clockid_to_real(clock, &clock_id)) return _EINVAL;
-
-    struct timespec res;
-    int err = clock_getres(clock_id, &res);
-    if (err < 0)
-        return errno_map();
+    struct timespec res = {.tv_nsec = 1000};
+    if (clock != CLOCK_PROCESS_CPUTIME_ID_ && clock != CLOCK_THREAD_CPUTIME_ID_) {
+        clockid_t clock_id;
+        if (clockid_to_real(clock, &clock_id)) return _EINVAL;
+        int err = clock_getres(clock_id, &res);
+        if (err < 0)
+            return errno_map();
+    }
     struct timespec_ t;
     t.sec = res.tv_sec;
     t.nsec = res.tv_nsec;
@@ -404,19 +405,23 @@ dword_t sys_clock_nanosleep(dword_t clock, dword_t flags, addr_t req_addr, addr_
     return nanosleep_interruptible(&req, (flags & TIMER_ABSTIME_) ? 0 : rem_addr);
 }
 
-dword_t sys_times(addr_t tbuf) {
+sqword_t sys_times(addr_t tbuf) {
     STRACE("times(0x%x)", tbuf);
     if (tbuf) {
         struct tms_ tmp;
-        struct rusage_ rusage = rusage_get_current();
+        struct rusage_ rusage = rusage_get_group();
         tmp.tms_utime = clock_from_timeval(rusage.utime);
         tmp.tms_stime = clock_from_timeval(rusage.stime);
-        tmp.tms_cutime = tmp.tms_utime;
-        tmp.tms_cstime = tmp.tms_stime;
+        lock(&current->group->lock);
+        rusage = current->group->children_rusage;
+        unlock(&current->group->lock);
+        tmp.tms_cutime = clock_from_timeval(rusage.utime);
+        tmp.tms_cstime = clock_from_timeval(rusage.stime);
         if (user_put(tbuf, tmp))
             return _EFAULT;
     }
-    return 0;
+    struct timespec now = timespec_now(CLOCK_MONOTONIC);
+    return (sqword_t) now.tv_sec * 100 + now.tv_nsec / 10000000;
 }
 
 dword_t sys_gettimeofday(addr_t tv, addr_t tz) {

@@ -2,6 +2,7 @@
 #include <sys/stat.h>
 #include "kernel/calls.h"
 #include "kernel/fs.h"
+#include "kernel/inotify.h"
 #include "fs/dev.h"
 #include "fs/path.h"
 #include "fs/stat.h"
@@ -210,6 +211,7 @@ int mount_remove(struct mount *mount) {
     if (mount->refcount != 0)
         return _EBUSY;
 
+    inotify_unmounted(mount);
     if (mount->bind_target != NULL) {
         // Nothing of the filesystem's own belongs to a bind mount
         mount->bind_target->refcount--;

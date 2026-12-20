@@ -48,5 +48,7 @@ int realfs_setflags(struct fd *fd, dword_t arg);
 ssize_t realfs_ioctl_size(int cmd);
 int realfs_ioctl(struct fd *fd, int cmd, void *arg);
 int realfs_close(struct fd *fd);
+// Only fills in the parts for the host
+struct fd *realfs_reopen(struct fd *old, int flags);
 
 #endif

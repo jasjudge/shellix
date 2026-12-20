@@ -33,6 +33,7 @@ struct inode_data {
 
 struct inode_data *inode_get(struct mount *mount, ino_t inode);
 void inode_retain(struct inode_data *inode);
+bool inode_is_open(struct mount *mount, ino_t inode);
 void inode_release(struct inode_data *inode);
 
 // generic_open must lock out anything trying to destroy an inode between

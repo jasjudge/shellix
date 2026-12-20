@@ -20,6 +20,7 @@
 #include "kernel/errno.h"
 #include "kernel/calls.h"
 #include "kernel/fs.h"
+#include "kernel/inotify.h"
 #include "fs/dev.h"
 #include "fs/devices.h"
 #include "fs/real.h"
@@ -178,16 +179,36 @@ ssize_t realfs_read(struct fd *fd, void *buf, size_t bufsize) {
     } while (res < 0 && errno == EINTR && !signal_pending());
     if (res < 0)
         return errno_map();
+    if (res > 0)
+        inotify_fd_event(fd, IN_ACCESS_);
     return res;
 }
 
+// For RLIMIT_FSIZE. Nearly nobody sets it, so don't do anything for it if there's no limit.
+static ssize_t limit_write(struct fd *fd, off_t off, size_t size) {
+    if (current == NULL || current->group->limits[RLIMIT_FSIZE_].cur == RLIM_INFINITY_ || !S_ISREG(fd->type))
+        return size;
+    int flags = fcntl(fd->real_fd, F_GETFL);
+    struct stat stat;
+    if (flags >= 0 && flags & O_APPEND && fstat(fd->real_fd, &stat) == 0)
+        off = stat.st_size;
+    else if (off < 0)
+        off = lseek(fd->real_fd, 0, SEEK_CUR);
+    return fsize_limit(off, size);
+}
+
 ssize_t realfs_write(struct fd *fd, const void *buf, size_t bufsize) {
-    ssize_t res;
+    ssize_t res = limit_write(fd, -1, bufsize);
+    if (res < 0)
+        return res;
+    bufsize = res;
     do {
         res = write(fd->real_fd, buf, bufsize);
     } while (res < 0 && errno == EINTR && !signal_pending());
     if (res < 0)
         return errno_map();
+    if (res > 0)
+        inotify_fd_event(fd, IN_MODIFY_);
     return res;
 }
 
@@ -198,6 +219,8 @@ ssize_t realfs_pread(struct fd *fd, void *buf, size_t bufsize, off_t off) {
     } while (res < 0 && errno == EINTR);
     if (res < 0)
         return errno_map();
+    if (res > 0)
+        inotify_fd_event(fd, IN_ACCESS_);
     return res;
 }
 
@@ -216,11 +239,19 @@ ssize_t realfs_pwrite(struct fd *fd, const void *buf, size_t bufsize, off_t off)
         }
     }
 #endif
+    if (off >= 0) {
+        res = limit_write(fd, off, bufsize);
+        if (res < 0)
+            return res;
+        bufsize = res;
+    }
     do {
         res = pwrite(fd->real_fd, buf, bufsize, off);
     } while (res < 0 && errno == EINTR);
     if (res < 0)
         return errno_map();
+    if (res > 0)
+        inotify_fd_event(fd, IN_MODIFY_);
     return res;
 }
 
@@ -240,6 +271,7 @@ void realfs_opendir(struct fd *fd) {
 int realfs_readdir(struct fd *fd, struct dir_entry *entry) {
     realfs_opendir(fd);
     if (fd->dir == NULL) return _EIO;
+    inotify_fd_event(fd, IN_ACCESS_);
     // Darwin filenames (APFS/HFS+) can be up to 255 UTF-16 units, which in
     // UTF-8 may exceed Linux NAME_MAX (255 bytes). An unchecked strcpy into
     // entry->name[NAME_MAX + 1] smashes the caller's stack-allocated
@@ -847,3 +879,114 @@ const struct fd_ops realfs_fdops = {
     .getflags = realfs_getflags,
     .setflags = realfs_setflags,
 };
+
+// A deleted file that's opened again, through /proc/self/fd. There's no name to open it by, so this uses a copy of the
+// other descriptor. Those share their position on the host, so the position is kept here instead.
+static lock_t reopened_lock = LOCK_INITIALIZER; // protects fd->offset of all of them
+
+static ssize_t reopened_pwrite(struct fd *fd, const void *buf, size_t size, off_t off) {
+    struct stat stat;
+    if (fd->flags & O_APPEND_ && fstat(fd->real_fd, &stat) == 0)
+        off = stat.st_size;
+    ssize_t res = fsize_limit(off, size);
+    if (res < 0)
+        return res;
+    size = res;
+    // Not realfs_pwrite, which looks at whether the original was opened with O_APPEND
+    do {
+        res = pwrite(fd->real_fd, buf, size, off);
+    } while (res < 0 && errno == EINTR);
+    if (res < 0)
+        return errno_map();
+    if (res > 0)
+        inotify_fd_event(fd, IN_MODIFY_);
+    return res;
+}
+
+static ssize_t reopened_write(struct fd *fd, const void *buf, size_t size) {
+    lock(&reopened_lock);
+    struct stat stat;
+    if (fd->flags & O_APPEND_ && fstat(fd->real_fd, &stat) == 0)
+        fd->offset = stat.st_size;
+    ssize_t res = reopened_pwrite(fd, buf, size, fd->offset);
+    if (res > 0)
+        fd->offset += res;
+    unlock(&reopened_lock);
+    return res;
+}
+
+static ssize_t reopened_read(struct fd *fd, void *buf, size_t size) {
+    lock(&reopened_lock);
+    ssize_t res = realfs_pread(fd, buf, size, fd->offset);
+    if (res > 0)
+        fd->offset += res;
+    unlock(&reopened_lock);
+    return res;
+}
+
+static off_t_ reopened_lseek(struct fd *fd, off_t_ off, int whence) {
+    struct stat stat;
+    if (fstat(fd->real_fd, &stat) < 0)
+        return errno_map();
+    lock(&reopened_lock);
+    off_t_ res = _EINVAL;
+    if (whence != LSEEK_SET || off >= 0)
+        res = generic_seek(fd, off, whence, stat.st_size);
+    if (res >= 0)
+        res = fd->offset;
+    unlock(&reopened_lock);
+    return res;
+}
+
+static ssize_t no_read(struct fd *UNUSED(fd), void *UNUSED(buf), size_t UNUSED(size)) {
+    return _EBADF;
+}
+static ssize_t no_pread(struct fd *UNUSED(fd), void *UNUSED(buf), size_t UNUSED(size), off_t UNUSED(off)) {
+    return _EBADF;
+}
+static ssize_t no_write(struct fd *UNUSED(fd), const void *UNUSED(buf), size_t UNUSED(size)) {
+    return _EBADF;
+}
+static ssize_t no_pwrite(struct fd *UNUSED(fd), const void *UNUSED(buf), size_t UNUSED(size), off_t UNUSED(off)) {
+    return _EBADF;
+}
+static int no_write_mmap(struct fd *fd, struct mem *mem, page_t start, pages_t pages, off_t offset, int prot, int flags) {
+    if (flags & MMAP_SHARED && prot & P_WRITE)
+        return _EACCES;
+    return realfs_mmap(fd, mem, start, pages, offset, prot, flags);
+}
+
+// For reading, for writing, and for both
+#define REOPENED_OPS(...) { \
+    .poll = realfs_poll, .ioctl_size = realfs_ioctl_size, .ioctl = realfs_ioctl, .fsync = realfs_fsync, \
+    .close = realfs_close, .lseek = reopened_lseek, __VA_ARGS__ }
+static const struct fd_ops reopened_ops[] = {
+    REOPENED_OPS(.read = reopened_read, .pread = realfs_pread, .write = no_write, .pwrite = no_pwrite, .mmap = no_write_mmap),
+    REOPENED_OPS(.read = no_read, .pread = no_pread, .write = reopened_write, .pwrite = reopened_pwrite),
+    REOPENED_OPS(.read = reopened_read, .pread = realfs_pread, .write = reopened_write, .pwrite = reopened_pwrite, .mmap = realfs_mmap),
+};
+
+struct fd *realfs_reopen(struct fd *old, int flags) {
+    int real_flags = fcntl(old->real_fd, F_GETFL);
+    if (real_flags < 0)
+        return ERR_PTR(errno_map());
+    int mode = real_flags & O_ACCMODE;
+    bool write = flags & (O_WRONLY_ | O_RDWR_), read = !(flags & O_WRONLY_);
+    if ((write && mode == O_RDONLY) || (read && mode == O_WRONLY))
+        return ERR_PTR(_EACCES);
+    int real_fd = dup(old->real_fd);
+    if (real_fd < 0)
+        return ERR_PTR(errno_map());
+    if (flags & O_TRUNC_ && write && ftruncate(real_fd, 0) < 0) {
+        int err = errno_map();
+        close(real_fd);
+        return ERR_PTR(err);
+    }
+    struct fd *fd = fd_create(&reopened_ops[read && write ? 2 : write ? 1 : 0]);
+    if (fd == NULL) {
+        close(real_fd);
+        return ERR_PTR(_ENOMEM);
+    }
+    fd->real_fd = real_fd;
+    return fd;
+}

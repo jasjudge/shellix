@@ -63,6 +63,14 @@ struct fd {
             struct timer *timer;
             uint64_t expirations;
         } timerfd;
+        // See kernel/inotify.c
+        struct {
+            struct list watches;
+            struct list events;
+            int last_wd;
+            unsigned count; // of events
+            unsigned bytes; // needed to read them all
+        } inotify;
         struct {
             int domain;
             int type;
@@ -149,6 +157,8 @@ struct fd {
     DIR *dir;
     struct inode_data *inode;
     ino_t fake_inode;
+    bool opened; // successfully, so closing it is an event for inotify
+    bool no_events; // a file that doesn't have a name that programs know, like a memfd
     // [T-shellix-exec-fewer-meta-txns] fakefs_open reads the stat row inside the
     // transaction it already holds for the path lookup and parks it here; the
     // first fstat after open (generic_openat's own) consumes it instead of
@@ -179,6 +189,7 @@ int fd_getflags(struct fd *fd);
 // kernel/memfd.c
 struct fd *memfd_open(int mode); // a new file that isn't in any directory
 int memfd_get_seals(struct fd *fd);
+bool memfd_is_sealed(struct fd *fd); // against writing
 int memfd_add_seals(struct fd *fd, dword_t seals);
 int memfd_check_size(struct fd *fd, sqword_t size);
 

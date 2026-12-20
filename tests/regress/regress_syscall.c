@@ -12,6 +12,10 @@
 // Exit status is 0 when every case passes, 1 otherwise. See tests/regress/run.sh.
 
 #define _GNU_SOURCE
+#include <limits.h>
+#include <sys/mman.h>
+#include <sys/times.h>
+#include <sys/inotify.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -1194,6 +1198,182 @@ static void test_proc_files(const char *file) {
     close(server);
 }
 
+// Reads what's there and writes it as text, like "1:100:a 1:20:a "
+static const char *watch_events(int fd) {
+    static char text[4096];
+    char buf[8192] __attribute__((aligned(8)));
+    text[0] = '\0';
+    ssize_t n = read(fd, buf, sizeof(buf));
+    for (ssize_t i = 0; i < n; ) {
+        struct inotify_event *event = (void *) (buf + i);
+        size_t used = strlen(text);
+        snprintf(text + used, sizeof(text) - used, "%d:%x:%s ", event->wd, event->mask, event->len ? event->name : "");
+        i += sizeof(*event) + event->len;
+    }
+    return text;
+}
+
+static void test_inotify(void) {
+    section("inotify");
+    const char *dir = "/tmp/regress_watch";
+    system("rm -rf /tmp/regress_watch");
+    mkdir(dir, 0755);
+    if (chdir(dir) != 0)
+        return;
+    int fd = inotify_init1(IN_NONBLOCK);
+    check(inotify_add_watch(fd, ".", IN_ALL_EVENTS) == 1 && inotify_add_watch(fd, dir, IN_ALL_EVENTS) == 1, "one watch per folder");
+    char c;
+    check(read(fd, &c, 1) < 0 && errno == EAGAIN, "nothing happened yet");
+    int f = open("a", O_CREAT | O_WRONLY, 0644);
+    (void) !write(f, "x", 1);
+    close(f);
+    check(strcmp(watch_events(fd), "1:100:a 1:20:a 1:2:a 1:8:a ") == 0, "create, open, modify, close");
+    rename("a", "b");
+    check(strcmp(watch_events(fd), "1:40:a 1:80:b ") == 0, "rename");
+    check(inotify_add_watch(fd, "b", IN_ALL_EVENTS) == 2, "watch a file");
+    chmod("b", 0600);
+    check(strcmp(watch_events(fd), "1:4:b 2:4: ") == 0, "chmod");
+    f = open("b", O_RDONLY);
+    watch_events(fd);
+    unlink("b");
+    check(strcmp(watch_events(fd), "2:4: 1:200:b ") == 0, "unlink while it's open");
+    close(f);
+    check(strstr(watch_events(fd), "2:400: 2:8000: ") != NULL, "the watch ends when it's closed");
+    mkdir("d", 0755);
+    rmdir("d");
+    check(strcmp(watch_events(fd), "1:40000100:d 1:40000200:d ") == 0, "folders");
+    pid_t pid = fork();
+    if (pid == 0) {
+        nap(0.2);
+        close(open("later", O_CREAT | O_WRONLY, 0644));
+        _exit(0);
+    }
+    struct pollfd p = {.fd = fd, .events = POLLIN};
+    check(poll(&p, 1, 5000) == 1 && p.revents == POLLIN, "poll waits for another process");
+    waitpid(pid, NULL, 0);
+    check(inotify_rm_watch(fd, 1) == 0 && strstr(watch_events(fd), "1:8000: ") != NULL, "remove a watch");
+    check(inotify_rm_watch(fd, 1) < 0 && errno == EINVAL, "it's gone");
+    close(fd);
+    (void) !chdir("/");
+}
+
+static int status_with_limit(int resource, rlim_t soft, rlim_t hard, int sig, void (*run)(void)) {
+    pid_t pid = fork();
+    if (pid == 0) {
+        signal(sig, SIG_DFL);
+        struct rlimit limit = {soft, hard};
+        setrlimit(resource, &limit);
+        run();
+        _exit(0);
+    }
+    int status = 0;
+    waitpid(pid, &status, 0);
+    return status;
+}
+static void run_forever(void) { double start = now_sec(); while (now_sec() - start < 20); }
+static void write_much(void) {
+    char buf[5000] = {0};
+    int fd = open("/tmp/regress_limit", O_CREAT | O_TRUNC | O_WRONLY, 0644);
+    for (int i = 0; i < 4; i++)
+        (void) !write(fd, buf, sizeof(buf));
+}
+static void write_much_ignored(void) {
+    signal(SIGXFSZ, SIG_IGN);
+    write_much();
+    int fd = open("/tmp/regress_limit", O_WRONLY);
+    _exit(pwrite(fd, "x", 1, 8192) < 0 && errno == EFBIG && ftruncate(fd, 8193) < 0 && errno == EFBIG && ftruncate(fd, 8192) == 0 ? 0 : 1);
+}
+
+static void test_limits(void) {
+    section("limits, nice and CPU time");
+    int status = status_with_limit(RLIMIT_CPU, 1, RLIM_INFINITY, SIGXCPU, run_forever);
+    check(WIFSIGNALED(status) && WTERMSIG(status) == SIGXCPU, "RLIMIT_CPU sends SIGXCPU");
+    status = status_with_limit(RLIMIT_CPU, 1, 1, SIGXCPU, run_forever);
+    check(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL, "the hard limit kills");
+    status = status_with_limit(RLIMIT_FSIZE, 8192, 8192, SIGXFSZ, write_much);
+    struct stat st = {0};
+    stat("/tmp/regress_limit", &st);
+    check(WIFSIGNALED(status) && WTERMSIG(status) == SIGXFSZ && st.st_size == 8192, "RLIMIT_FSIZE sends SIGXFSZ");
+    status = status_with_limit(RLIMIT_FSIZE, 8192, 8192, SIGXFSZ, write_much_ignored);
+    check(status == 0, "EFBIG if it's ignored");
+    unlink("/tmp/regress_limit");
+
+    pid_t pid = fork();
+    if (pid == 0) {
+        int start = getpriority(PRIO_PROCESS, 0);
+        (void) !nice(5);
+        pid_t child = fork();
+        if (child == 0)
+            _exit(getpriority(PRIO_PROCESS, 0) == start + 5 ? 0 : 1);
+        int child_status;
+        waitpid(child, &child_status, 0);
+        _exit(getpriority(PRIO_PROCESS, 0) == start + 5 && child_status == 0 ? 0 : 1);
+    }
+    waitpid(pid, &status, 0);
+    check(status == 0, "nice is kept and inherited");
+
+    struct rusage before, after;
+    getrusage(RUSAGE_SELF, &before);
+    pthread_t thread;
+    pthread_create(&thread, NULL, burn_thread, NULL);
+    pthread_join(thread, NULL);
+    getrusage(RUSAGE_SELF, &after);
+    double used = after.ru_utime.tv_sec - before.ru_utime.tv_sec + (after.ru_utime.tv_usec - before.ru_utime.tv_usec) / 1e6;
+    check(used > 0.05, "getrusage counts other threads");
+    check(after.ru_maxrss > 100 && after.ru_maxrss < 10000000, "ru_maxrss");
+    struct timespec ts;
+    check(clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) == 0 && clock_getres(CLOCK_THREAD_CPUTIME_ID, &ts) == 0, "CLOCK_THREAD_CPUTIME_ID");
+    struct tms tms = {-1, -1, -1, -1};
+    clock_t first = times(&tms);
+    nap(0.1);
+    struct tms tms2;
+    clock_t passed = times(&tms2) - first;
+    check(passed >= 8 && passed < 500 && tms.tms_stime >= 0 && tms.tms_stime < 100000 && tms.tms_cutime >= 100, "times");
+}
+
+static void test_reopen_and_ctime(void) {
+    section("deleted files and ctime");
+    const char *path = "/tmp/regress_reopen";
+    int fd = open(path, O_CREAT | O_TRUNC | O_RDWR, 0644);
+    struct stat a, b;
+    fstat(fd, &a);
+    nap(0.02);
+    chmod(path, 0600);
+    fstat(fd, &b);
+    check(b.st_ctim.tv_sec > a.st_ctim.tv_sec || (b.st_ctim.tv_sec == a.st_ctim.tv_sec && b.st_ctim.tv_nsec > a.st_ctim.tv_nsec), "chmod changes ctime");
+    check(b.st_mtim.tv_nsec == a.st_mtim.tv_nsec, "and not mtime");
+    unlink(path);
+    (void) !write(fd, "hello", 5);
+    char name[64], buf[16] = {0};
+    snprintf(name, sizeof(name), "/proc/self/fd/%d", fd);
+    int again = open(name, O_RDWR);
+    check(read(again, buf, sizeof(buf)) == 5 && memcmp(buf, "hello", 5) == 0, "a deleted file opened again starts at 0");
+    check(lseek(fd, 0, SEEK_CUR) == 5 && lseek(again, 1, SEEK_SET) == 1 && lseek(fd, 0, SEEK_CUR) == 5, "it has its own position");
+    (void) !write(again, "E", 1);
+    check(pread(fd, buf, 5, 0) == 5 && memcmp(buf, "hEllo", 5) == 0, "it's the same file");
+    close(again);
+    close(fd);
+}
+
+static void test_dead_socket(void) {
+    section("unix sockets whose program is gone");
+    struct sockaddr_un addr = {.sun_family = AF_UNIX, .sun_path = "/tmp/regress_dead"};
+    int types[] = {SOCK_STREAM, SOCK_DGRAM};
+    for (int i = 0; i < 2; i++) {
+        unlink(addr.sun_path);
+        int s = socket(AF_UNIX, types[i], 0);
+        check(bind(s, (void *) &addr, sizeof(addr)) == 0, "bind");
+        close(s);
+        s = socket(AF_UNIX, types[i], 0);
+        check(connect(s, (void *) &addr, sizeof(addr)) == -1 && errno == ECONNREFUSED, "connect is refused");
+        if (types[i] == SOCK_DGRAM)
+            check(sendto(s, "x", 1, 0, (void *) &addr, sizeof(addr)) == -1 && errno == ECONNREFUSED, "sendto is refused");
+        unlink(addr.sun_path);
+        check(connect(s, (void *) &addr, sizeof(addr)) == -1 && errno == ENOENT, "without the file, it isn't found");
+        close(s);
+    }
+}
+
 int main(int argc, char **argv) {
     // Optional extra path to check stat/fstat on, e.g. a fakefs mount point.
     const char *extra_path = argc > 1 ? argv[1] : NULL;
@@ -1238,6 +1418,10 @@ int main(int argc, char **argv) {
     test_terminal_close();
     test_session_end();
     test_proc_files(file);
+    test_inotify();
+    test_limits();
+    test_reopen_and_ctime();
+    test_dead_socket();
     test_waitpid_across_timeout();
     test_signal_still_interrupts();
     test_waitid_siginfo();

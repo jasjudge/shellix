@@ -141,10 +141,17 @@ struct pt_entry *mem_pt(struct mem *mem, page_t page) {
     return entry;
 }
 
+static void count_new_page(struct mem *mem) {
+    if (++mem->page_count > mem->max_page_count)
+        mem->max_page_count = mem->page_count;
+}
+
 static void mem_pt_del(struct mem *mem, page_t page) {
     struct pt_entry *entry = mem_pt(mem, page);
-    if (entry != NULL)
+    if (entry != NULL) {
         entry->data = NULL;
+        mem->page_count--;
+    }
 }
 
 // Skip over large unallocated regions efficiently by checking intermediate levels
@@ -479,6 +486,7 @@ int pt_map(struct mem *mem, page_t start, pages_t pages, void *memory, size_t of
         data->refcount++;
         struct pt_entry *pt = mem_pt_new(mem, page);
         pt->data = data;
+        count_new_page(mem);
         pt->offset = ((page - start) << PAGE_BITS) + offset;
         pt->flags = flags;
 
@@ -863,6 +871,7 @@ int pt_copy_on_write(struct mem *src, struct mem *dst, page_t start, page_t page
         entry->data->refcount++;
         struct pt_entry *dst_entry = mem_pt_new(dst, page);
         dst_entry->data = entry->data;
+        count_new_page(dst);
         dst_entry->offset = entry->offset;
         // Don't inherit P_CODE: the child's asbestos has no blocks for this
         // page yet; it re-marks on its own first compile.

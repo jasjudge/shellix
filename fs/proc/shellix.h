@@ -23,12 +23,12 @@ extern void (*proc_shellix_keepalive_describe)(char *buf, size_t size);
 // files to a new folder on the host and calls this with it, to show the share sheet. Returns 0,
 // or -1 when the app isn't on screen. The app deletes the folder when the sheet closes.
 extern int (*proc_shellix_share)(const char *host_dir);
-// For /proc/ish/clipboard and /proc/ish/clipboard.png, set by the app (app/PasteboardDevice.m).
-// has_image and has_text don't read the clipboard, so iOS doesn't ask the user. read_image reads a part of
-// the picture as a PNG file, and returns how much it read, or -1 if there's no picture.
+// For /proc/ish/clipboard, /proc/ish/clipboard.png, .jpg and so on, set by the app (app/PasteboardDevice.m).
+// has_image and has_text don't read the clipboard, so iOS doesn't ask the user. read_file reads a part of
+// what's on the clipboard as this kind of file, and returns how much it read, or -1 if there's no such thing.
 extern bool (*proc_shellix_clipboard_has_image)(void);
 extern bool (*proc_shellix_clipboard_has_text)(void);
-extern ssize_t (*proc_shellix_clipboard_read_image)(char *buf, size_t size, off_t off);
+extern ssize_t (*proc_shellix_clipboard_read_file)(const char *extension, char *buf, size_t size, off_t off);
 // For /proc/ish/report, set by the app (app/DebugReport.m). Reading it gives the file name for a
 // test report, like Shellix_1.0-824_iOS27.3_iPhone19,4_2026-12-10_2144.txt. Writing a report to it
 // (the file name on the first line, then the report) hands it to the app, for Settings → Debug Report.

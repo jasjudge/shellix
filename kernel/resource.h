@@ -43,6 +43,13 @@ dword_t sys_old_getrlimit32(dword_t resource, addr_t rlim_addr);
 
 rlim_t_ rlimit(int resource);
 
+struct tgroup;
+// Starts watching the CPU time if there's a limit for it
+void cpu_limit_start(struct tgroup *group);
+void cpu_limit_stop(struct tgroup *group); // with pids_lock
+// Checks RLIMIT_FSIZE. Returns how much of size can be written at this position, or an error after sending SIGXFSZ.
+ssize_t fsize_limit(off_t_ offset, size_t size);
+
 struct rusage_ {
     struct timeval_ utime;
     struct timeval_ stime;
@@ -65,7 +72,12 @@ _Static_assert(sizeof(struct rusage_) == 144, "struct rusage");
 
 struct rusage_ rusage_get_current(void);
 void rusage_add(struct rusage_ *dst, struct rusage_ *src);
+// Remembers how much memory the process used, before it's freed
+void rusage_note_memory(void);
+// Of all threads of this process
+struct rusage_ rusage_get_group(void);
 #define RUSAGE_SELF_ 0
+#define RUSAGE_THREAD_ 1
 #define RUSAGE_CHILDREN_ -1
 dword_t sys_getrusage(dword_t who, addr_t rusage_addr);
 

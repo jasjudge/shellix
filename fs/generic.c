@@ -6,10 +6,12 @@
 #include "fs/fd.h"
 #include "fs/inode.h"
 #include "fs/path.h"
+#include "fs/real.h"
 #include "fs/dev.h"
 #include "kernel/task.h"
 #include "kernel/errno.h"
 #include "kernel/calls.h"
+#include "kernel/inotify.h"
 
 struct mount *find_mount_and_trim_path_bind(char *path, struct mount **bind) {
     struct mount *mount = mount_find(path);
@@ -124,6 +126,38 @@ struct fd *proc_fd_open(struct fd *at, const char *path_raw) {
 
 static struct fd *openat_path(struct fd *at, const char *path_raw, int flags, int mode);
 
+// Opens a file again that doesn't have a name anymore
+static struct fd *reopen_deleted(struct fd *old, int flags) {
+    struct statbuf stat;
+    int err = old->mount->fs->fstat(old, &stat);
+    if (err < 0)
+        return ERR_PTR(err);
+    bool write = flags & (O_WRONLY_ | O_RDWR_);
+    err = access_check(&stat, (flags & O_WRONLY_ ? 0 : AC_R) | (write ? AC_W : 0));
+    if (err < 0)
+        return ERR_PTR(err);
+    if (write && memfd_is_sealed(old))
+        return ERR_PTR(_EPERM);
+    struct fd *fd = realfs_reopen(old, flags);
+    if (IS_ERR(fd))
+        return fd;
+    mount_retain(old->mount);
+    fd->mount = old->mount;
+    if (old->bind != NULL)
+        mount_retain(old->bind);
+    fd->bind = old->bind;
+    inode_retain(old->inode);
+    fd->inode = old->inode;
+    fd->fake_inode = old->fake_inode;
+    fd->type = old->type;
+    fd->flags = flags;
+    fd->open_stat = stat;
+    fd->no_events = old->no_events;
+    fd->is_memfd = old->is_memfd;
+    fd->seals = old->seals;
+    return fd;
+}
+
 struct fd *generic_openat(struct fd *at, const char *path_raw, int flags, int mode) {
     if (!(flags & (O_NOFOLLOW_|O_EXCL_)) && (strstr(path_raw, "fd/") != NULL || strncmp(path_raw, "/dev/std", 8) == 0)) {
         // Don't create a file with the name of a deleted one
@@ -131,6 +165,11 @@ struct fd *generic_openat(struct fd *at, const char *path_raw, int flags, int mo
         if (!IS_ERR(fd) || PTR_ERR(fd) != _ENOENT)
             return fd;
         fd = proc_fd_open(at, path_raw);
+        if (fd != NULL && S_ISREG(fd->type) && fd->inode != NULL && fd->mount->fs->close == realfs_close && !(flags & O_PATH_)) {
+            struct fd *again = reopen_deleted(fd, flags);
+            fd_close(fd);
+            return again;
+        }
         if (fd != NULL)
             return fd;
     }
@@ -159,6 +198,9 @@ static struct fd *openat_path(struct fd *at, const char *path_raw, int flags, in
     // On a read-only mount, nothing is created or truncated. Whether writing
     // is allowed depends on what the file is, which is checked below.
     bool readonly = mount_is_readonly(mount, bind);
+    struct statbuf old_stat;
+    bool may_create = flags & O_CREAT_ && !readonly && inotify_wanted(IN_CREATE_);
+    bool existed = may_create && mount->fs->stat(mount, path, &old_stat) >= 0;
     struct fd *fd = mount->fs->open(mount, path, readonly ? flags & ~(O_CREAT_ | O_TRUNC_) : flags, mode);
     if (IS_ERR(fd) && readonly && PTR_ERR(fd) == _ENOENT && flags & O_CREAT_)
         fd = ERR_PTR(_EROFS);
@@ -253,6 +295,14 @@ static struct fd *openat_path(struct fd *at, const char *path_raw, int flags, in
     err = _ENOTDIR;
     if (!S_ISDIR(fd->type) && flags & O_DIRECTORY_)
         goto error;
+    if (may_create && !existed)
+        inotify_name_event(mount, path, IN_CREATE_, 0);
+    if (!(flags & O_PATH_)) {
+        fd->opened = true;
+        if (flags & O_TRUNC_ && !(may_create && !existed) && S_ISREG(fd->type))
+            inotify_fd_event(fd, IN_MODIFY_);
+        inotify_fd_event(fd, IN_OPEN_);
+    }
     return fd;
 
 error:
@@ -322,6 +372,10 @@ int generic_linkat(struct fd *src_at, const char *src_raw, struct fd *dst_at, co
         err = _EPERM;
     else
         err = mount->fs->link(mount, src, dst);
+    if (err >= 0) {
+        inotify_path_event(mount, src, IN_ATTRIB_);
+        inotify_name_event(mount, dst, IN_CREATE_, 0);
+    }
     path_cache_invalidate();
     mount_release(mount);
     mount_release(dst_mount);
@@ -341,8 +395,14 @@ int generic_unlinkat(struct fd *at, const char *path_raw) {
     if (mount == NULL)
         return err;
     err = _EPERM;
+    struct statbuf old_stat;
+    bool watched = inotify_before_change(mount, path, &old_stat);
     if (mount->fs->unlink)
         err = mount->fs->unlink(mount, path);
+    if (err >= 0 && watched) {
+        inotify_unlinked(mount, &old_stat);
+        inotify_name_event(mount, path, IN_DELETE_, 0);
+    }
     path_cache_invalidate();
     mount_release(mount);
     return err;
@@ -371,12 +431,17 @@ int generic_renameat(struct fd *src_at, const char *src_raw, struct fd *dst_at, 
         mount_release(mount);
         return err;
     }
+    struct statbuf src_stat, dst_stat;
+    bool watched = mount == dst_mount && inotify_before_change(mount, src, &src_stat);
+    bool replaced = watched && inotify_before_change(mount, dst, &dst_stat);
     if (mount != dst_mount)
         err = _EXDEV;
     else if (mount->fs->rename == NULL)
         err = _EPERM;
     else
         err = mount->fs->rename(mount, src, dst, flags);
+    if (err >= 0 && watched)
+        inotify_renamed(mount, src, dst, &src_stat, replaced ? &dst_stat : NULL, flags & RENAME_EXCHANGE_);
     path_cache_invalidate();
     mount_release(mount);
     mount_release(dst_mount);
@@ -394,6 +459,8 @@ int generic_symlinkat(const char *target, struct fd *at, const char *link_raw) {
     err = _EPERM;
     if (mount->fs->symlink)
         err = mount->fs->symlink(mount, target, link);
+    if (err >= 0)
+        inotify_name_event(mount, link, IN_CREATE_, 0);
     path_cache_invalidate();
     mount_release(mount);
     return err;
@@ -415,9 +482,20 @@ int generic_mknodat(struct fd *at, const char *path_raw, mode_t_ mode, dev_t_ de
     err = _EPERM;
     if (mount->fs->mknod)
         err = mount->fs->mknod(mount, path, mode, dev);
+    if (err >= 0)
+        inotify_name_event(mount, path, IN_CREATE_, 0);
     path_cache_invalidate();
     mount_release(mount);
     return err;
+}
+
+// RLIMIT_FSIZE also applies to making a file longer without writing to it
+static int check_new_size(struct mount *mount, const char *path, struct attr attr) {
+    struct statbuf stat;
+    if (attr.type != attr_size || rlimit(RLIMIT_FSIZE_) == RLIM_INFINITY_ || mount->fs->stat(mount, path, &stat) < 0 ||
+            (qword_t) attr.size <= stat.size)
+        return 0;
+    return fsize_limit(attr.size - 1, 1) < 0 ? _EFBIG : 0;
 }
 
 int generic_setattrat(struct fd *at, const char *path_raw, struct attr attr, bool follow_links) {
@@ -428,9 +506,16 @@ int generic_setattrat(struct fd *at, const char *path_raw, struct attr attr, boo
     struct mount *mount = find_mount_for_change(path, &err);
     if (mount == NULL)
         return err;
+    err = check_new_size(mount, path, attr);
+    if (err < 0) {
+        mount_release(mount);
+        return err;
+    }
     err = _EPERM;
     if (mount->fs->setattr)
         err = mount->fs->setattr(mount, path, attr);
+    if (err >= 0)
+        inotify_path_event(mount, path, attr.type == attr_size ? IN_MODIFY_ : IN_ATTRIB_);
     mount_release(mount);
     return err;
 }
@@ -446,6 +531,8 @@ int generic_utime(struct fd *at, const char *path_raw, struct timespec atime, st
     err = _EPERM;
     if (mount->fs->utime)
         err = mount->fs->utime(mount, path, atime, mtime);
+    if (err >= 0)
+        inotify_path_event(mount, path, IN_ATTRIB_);
     mount_release(mount);
     return err;
 }
@@ -474,6 +561,8 @@ int generic_mkdirat(struct fd *at, const char *path_raw, mode_t_ mode) {
     err = _EPERM;
     if (mount->fs->mkdir)
         err = mount->fs->mkdir(mount, path, mode);
+    if (err >= 0)
+        inotify_name_event(mount, path, IN_CREATE_ | IN_ISDIR_, 0);
     path_cache_invalidate();
     mount_release(mount);
     return err;
@@ -490,8 +579,14 @@ int generic_rmdirat(struct fd *at, const char *path_raw) {
     if (mount == NULL)
         return err;
     err = _EPERM;
+    struct statbuf old_stat;
+    bool watched = inotify_before_change(mount, path, &old_stat);
     if (mount->fs->rmdir)
         err = mount->fs->rmdir(mount, path);
+    if (err >= 0 && watched) {
+        inotify_unlinked(mount, &old_stat);
+        inotify_name_event(mount, path, IN_DELETE_ | IN_ISDIR_, 0);
+    }
     path_cache_invalidate();
     mount_release(mount);
     return err;

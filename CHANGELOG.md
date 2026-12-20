@@ -8,7 +8,14 @@ Changes made in this fork by [jasjudge](https://github.com/jasjudge), compared t
 - Connecting to a unix socket returns right away, like on Linux. It waited until the other side accepted the connection, and nothing could stop it, not even `kill -9`. Programs that connect to themselves froze, and so did ones that connect a datagram socket.
 - Shellix doesn't crash anymore when a background program ends after the shell that started it, for example one started with `&` before leaving the shell. Programs get `SIGHUP` when their terminal is closed, or when the shell ends while they're in the foreground.
 - Tapping works in programs that use the mouse, for example to choose an answer or press a button. Programs only got the end of a tap, so nothing happened.
-- Pictures can be pasted. The Paste button gives programs the name of a file with the picture, `/proc/ish/clipboard.png`, and there's an `xclip` command that copies and pastes text and pastes pictures, for programs that use it.
+- Pictures and PDFs can be pasted. The Paste button gives programs the name of a file with what's on the clipboard, like `~/clipboard.png` or `~/clipboard.jpg`. Nothing is saved: it's a link to a file in `/proc/ish` that always shows the current clipboard. There's also an `xclip` command that copies and pastes text and pastes pictures, for programs that use it.
+- Programs can watch files and folders for changes (inotify). Before, they never heard about any. Changes that other iOS apps make to shared folders aren't reported.
+- The limits for CPU time (`ulimit -t`) and file size (`ulimit -f`) work, and `nice` values are kept. iOS still decides how much CPU time a program gets.
+- `chmod` and `chown` change the ctime of a file, and a deleted file or a memfd that's opened again through `/proc/self/fd` starts at the beginning.
+- `getrusage`, `times` and the CPU time clocks count all threads of a program, and `getrusage` shows how much memory was used.
+- Servers and other programs that run in the background aren't ended anymore after waiting for 60 seconds with nothing to do. Their sockets also stayed open without answering, so whatever connected to them waited forever.
+- `ssh-agent` isn't started by default anymore, because a new window had no prompt when it didn't answer. `/etc/profile.d/ssh-agent.sh` is removed if it wasn't changed. To use it, run `eval $(ssh-agent)`, then `ssh-add`.
+- Connecting to a unix socket whose program is gone fails with "Connection refused", like on Linux, instead of "No such file or directory".
 - Pasting tells programs that the text was pasted if they asked for it (bracketed paste), so a shell or an editor doesn't run or indent every line.
 - Reading `/dev/clipboard` doesn't cut off text with accents or emoji anymore, and doesn't replace what's on the clipboard with plain text.
 - `pwrite` on a file that was opened with `O_APPEND` adds to the end, like on Linux. It overwrote what was already there, which could damage files such as logs.

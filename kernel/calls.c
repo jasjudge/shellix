@@ -247,19 +247,6 @@ void handle_interrupt(int interrupt) {
         atomic_fetch_add(&current->group->syscall_count, 1);
         // [T-shellix-freeze-watch] Process-wide, readable without pids_lock.
         atomic_fetch_add_explicit(&shellix_guest_syscalls, 1, memory_order_relaxed);
-        // Update last_unblocked_ns for non-blocking syscalls only.
-        // Blocking calls (futex, epoll, ppoll, waitid, nanosleep) that
-        // return and retry should NOT refresh the timestamp, as they
-        // don't represent real forward progress.
-        if (syscall_num != 22 && syscall_num != 73 && syscall_num != 95 &&
-            syscall_num != 98 && syscall_num != 101) {
-            struct timespec _ts;
-            clock_gettime(CLOCK_MONOTONIC, &_ts);
-            uint64_t now = (uint64_t)_ts.tv_sec * 1000000000ULL + _ts.tv_nsec;
-            current->last_unblocked_ns = now;
-            atomic_store_explicit(&current->group->last_progress_ns, now,
-                                  memory_order_relaxed);
-        }
         // Check for pending group exit. When do_exit_group sends SIGKILL to
         // all threads, a thread stuck in a retrying syscall (e.g., musl's
         // futex_wait loops on EINTR) would never return to the JIT dispatch

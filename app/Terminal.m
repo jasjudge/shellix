@@ -10,6 +10,7 @@
 #import "UserPreferences.h"
 #include "fs/devices.h"
 #include "fs/tty.h"
+#include "kernel/task.h"
 
 extern struct tty_driver ios_pty_driver;
 
@@ -276,6 +277,27 @@ static NSMapTable<NSUUID *, Terminal *> *terminalsByUUID;
     tty_input(self.tty, input.bytes, input.length, 0);
     [self.webView evaluateJavaScript:@"exports.setUserGesture()" completionHandler:nil];
     [self.scrollToBottomTask schedule];
+}
+
+- (uid_t_)foregroundUser {
+    uid_t_ user = 0;
+    struct tty *tty = self.tty;
+    if (tty == NULL)
+        return user;
+    lock(&tty->lock);
+    pid_t_ group = tty->fg_group;
+    unlock(&tty->lock);
+    lock(&pids_lock);
+    struct pid *pid = pid_get(group);
+    struct tgroup *tgroup;
+    if (pid != NULL) {
+        list_for_each_entry(&pid->pgroup, tgroup, pgroup) {
+            user = tgroup->leader->euid;
+            break;
+        }
+    }
+    unlock(&pids_lock);
+    return user;
 }
 
 - (void)paste:(NSString *)text {

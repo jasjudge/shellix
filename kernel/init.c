@@ -68,13 +68,6 @@ static struct task *construct_task(struct task *parent) {
     memcpy(group->limits, init_rlimits, sizeof(init_rlimits));
     group->leader = task;
     group->personality = ADDR_NO_RANDOMIZE_;
-    {
-        struct timespec _ts;
-        clock_gettime(CLOCK_MONOTONIC, &_ts);
-        atomic_store_explicit(&group->last_progress_ns,
-            (uint64_t)_ts.tv_sec * 1000000000ULL + _ts.tv_nsec,
-            memory_order_relaxed);
-    }
     list_add(&group->threads, &task->group_links);
     task->group = group;
     task->tgid = task->pid;

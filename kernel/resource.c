@@ -13,6 +13,7 @@
 #include <limits.h>
 #include <string.h>
 #include "kernel/calls.h"
+#include "util/timer.h"
 
 static bool resource_valid(int resource) {
     return resource >= 0 && resource < RLIMIT_NLIMITS_;
@@ -35,6 +36,8 @@ static int rlimit_set(struct task *task, int resource, struct rlimit_ limit) {
     lock(&group->lock);
     group->limits[resource] = limit;
     unlock(&group->lock);
+    if (resource == RLIMIT_CPU_)
+        cpu_limit_start(group);
     return 0;
 }
 
@@ -87,6 +90,8 @@ dword_t sys_old_getrlimit32(dword_t resource, addr_t rlim_addr) {
 }
 
 static int check_setrlimit(int resource, struct rlimit_ new_limit) {
+    if (new_limit.cur > new_limit.max)
+        return _EINVAL;
     if (superuser())
         return 0;
     struct rlimit_ old_limit;
@@ -135,7 +140,7 @@ dword_t sys_setrlimit64(dword_t resource, addr_t rlim_addr) {
 
 dword_t sys_prlimit64(pid_t_ pid, dword_t resource, addr_t new_limit_addr, addr_t old_limit_addr) {
     STRACE("prlimit64(%d, %d)", pid, resource);
-    if (pid != 0)
+    if (pid != 0 && pid != current->tgid)
         return _EINVAL;
 
     if (old_limit_addr != 0) {
@@ -223,13 +228,75 @@ static void timeval_add(struct timeval_ *dst, struct timeval_ *src) {
 void rusage_add(struct rusage_ *dst, struct rusage_ *src) {
     timeval_add(&dst->utime, &src->utime);
     timeval_add(&dst->stime, &src->stime);
+    if (src->maxrss > dst->maxrss)
+        dst->maxrss = src->maxrss;
+}
+
+static qword_t current_max_memory(void) {
+    return (qword_t) current->mem->max_page_count * (PAGE_SIZE / 1024);
+}
+
+void rusage_note_memory(void) {
+    struct rusage_ memory = {.maxrss = current_max_memory()};
+    lock(&current->group->lock);
+    rusage_add(&current->group->rusage, &memory);
+    unlock(&current->group->lock);
+}
+
+// CPU time that another thread used. Must hold pids_lock, which keeps it from going away.
+static bool thread_cpu_time(struct task *task, struct rusage_ *rusage) {
+    *rusage = (struct rusage_) {};
+    if (!task->has_cpu_thread)
+        return false;
+#if __APPLE__
+    thread_basic_info_data_t info;
+    mach_msg_type_number_t count = THREAD_BASIC_INFO_COUNT;
+    if (thread_info(pthread_mach_thread_np(task->cpu_thread), THREAD_BASIC_INFO, (thread_info_t) &info, &count) != KERN_SUCCESS)
+        return false;
+    rusage->utime = (struct timeval_) {info.user_time.seconds, info.user_time.microseconds};
+    rusage->stime = (struct timeval_) {info.system_time.seconds, info.system_time.microseconds};
+#else
+    clockid_t clock;
+    struct timespec time;
+    if (pthread_getcpuclockid(task->cpu_thread, &clock) != 0 || clock_gettime(clock, &time) != 0)
+        return false;
+    rusage->utime = (struct timeval_) {time.tv_sec, time.tv_nsec / 1000};
+#endif
+    return true;
+}
+
+// Must hold pids_lock
+static struct rusage_ group_rusage(struct tgroup *group) {
+    lock(&group->lock);
+    struct rusage_ total = group->rusage;
+    struct task *task;
+    list_for_each_entry(&group->threads, task, group_links) {
+        struct rusage_ rusage;
+        if (!task->rusage_counted && thread_cpu_time(task, &rusage))
+            rusage_add(&total, &rusage);
+    }
+    unlock(&group->lock);
+    return total;
+}
+
+struct rusage_ rusage_get_group(void) {
+    lock(&pids_lock);
+    struct rusage_ rusage = group_rusage(current->group);
+    unlock(&pids_lock);
+    struct rusage_ memory = {.maxrss = current_max_memory()};
+    rusage_add(&rusage, &memory);
+    return rusage;
 }
 
 dword_t sys_getrusage(dword_t who, addr_t rusage_addr) {
     struct rusage_ rusage;
     switch (who) {
         case RUSAGE_SELF_:
+            rusage = rusage_get_group();
+            break;
+        case RUSAGE_THREAD_:
             rusage = rusage_get_current();
+            rusage.maxrss = current_max_memory();
             break;
         case RUSAGE_CHILDREN_:
             lock(&current->group->lock);
@@ -242,6 +309,89 @@ dword_t sys_getrusage(dword_t who, addr_t rusage_addr) {
     if (user_put(rusage_addr, rusage))
         return _EFAULT;
     return 0;
+}
+
+// Runs on the timer's thread with the timer's lock, and sets when it runs next. timer_free is called with pids_lock and
+// takes the timer's lock, so this can't wait for pids_lock.
+static void cpu_limit_check(void *data) {
+    struct tgroup *group = data;
+    struct timer *timer = group->cpu_timer;
+    if (trylock(&pids_lock) != 0) {
+        timer->interval = (struct timespec) {.tv_nsec = 5000000};
+        return;
+    }
+    struct rusage_ used = group_rusage(group);
+    uint64_t used_us = (used.utime.sec + used.stime.sec) * 1000000ull + used.utime.usec + used.stime.usec;
+    uint64_t seconds = used_us / 1000000;
+    lock(&group->lock);
+    struct rlimit_ limit = group->limits[RLIMIT_CPU_];
+    unlock(&group->lock);
+
+    int sig = 0;
+    if (limit.max != RLIM_INFINITY_ && seconds >= limit.max) {
+        sig = SIGKILL_;
+    } else if (limit.cur != RLIM_INFINITY_ && seconds >= limit.cur && seconds > group->cpu_warned) {
+        // Again every second, like Linux does
+        group->cpu_warned = seconds;
+        sig = SIGXCPU_;
+    }
+    if (sig != 0) {
+        struct task *task;
+        list_for_each_entry(&group->threads, task, group_links) {
+            if (!task->exiting && task->sighand != NULL) {
+                send_signal(task, sig, SIGINFO_NIL);
+                break;
+            }
+        }
+    }
+    unlock(&pids_lock);
+
+    // The limit can't be reached earlier than with every core busy
+    uint64_t next = limit.cur != RLIM_INFINITY_ && seconds < limit.cur ? limit.cur : seconds + 1;
+    if (limit.max < next)
+        next = limit.max;
+    uint64_t wait_us = next * 1000000 > used_us ? (next * 1000000 - used_us) / sysconf(_SC_NPROCESSORS_ONLN) : 0;
+    if (wait_us < 20000)
+        wait_us = 20000;
+    if (wait_us > 3600000000ull)
+        wait_us = 3600000000ull;
+    timer->interval = (struct timespec) {.tv_sec = wait_us / 1000000, .tv_nsec = wait_us % 1000000 * 1000};
+}
+
+void cpu_limit_start(struct tgroup *group) {
+    lock(&group->lock);
+    struct rlimit_ limit = group->limits[RLIMIT_CPU_];
+    unlock(&group->lock);
+    lock(&pids_lock);
+    struct timer_spec spec = {};
+    if (limit.cur != RLIM_INFINITY_ || limit.max != RLIM_INFINITY_) {
+        spec.value.tv_nsec = spec.interval.tv_nsec = 20000000;
+        if (group->cpu_timer == NULL)
+            group->cpu_timer = timer_new(CLOCK_MONOTONIC, cpu_limit_check, group);
+        group->cpu_warned = 0;
+    }
+    if (group->cpu_timer != NULL)
+        timer_set(group->cpu_timer, spec, NULL);
+    unlock(&pids_lock);
+}
+
+void cpu_limit_stop(struct tgroup *group) {
+    if (group->cpu_timer != NULL)
+        timer_free(group->cpu_timer);
+    group->cpu_timer = NULL;
+}
+
+ssize_t fsize_limit(off_t_ offset, size_t size) {
+    if (current == NULL || size == 0)
+        return size;
+    rlim_t_ limit = current->group->limits[RLIMIT_FSIZE_].cur; // without the lock, because it's for every write
+    if (limit == RLIM_INFINITY_ || offset < 0 || (rlim_t_) offset + size <= limit)
+        return size;
+    if ((rlim_t_) offset >= limit) {
+        send_signal(current, SIGXFSZ_, SIGINFO_NIL);
+        return _EFBIG;
+    }
+    return limit - offset;
 }
 
 int_t sys_sched_getaffinity(pid_t_ pid, dword_t cpusetsize, addr_t cpuset_addr) {
@@ -287,13 +437,66 @@ int_t sys_sched_setaffinity(pid_t_ UNUSED(pid), dword_t UNUSED(cpusetsize), addr
     return 0;
 }
 
+#define PRIO_PROCESS_ 0
+#define PRIO_PGRP_ 1
+#define PRIO_USER_ 2
+
+static bool priority_matches(struct task *task, int which, dword_t who) {
+    switch (which) {
+        case PRIO_PROCESS_: return task->pid == (pid_t_) who;
+        case PRIO_PGRP_: return task->group->pgid == (pid_t_) who;
+        default: return task->uid == who;
+    }
+}
+
+static int set_nice(struct task *task, int nice) {
+    if (!superuser() && current->euid != task->uid && current->euid != task->euid)
+        return _EPERM;
+    if (nice < task->nice && !superuser()) {
+        rlim_t_ limit = task->group->limits[RLIMIT_NICE_].cur;
+        if (limit != RLIM_INFINITY_ && nice < 20 - (sqword_t) limit)
+            return _EACCES;
+    }
+    task->nice = nice;
+    return 0;
+}
+
+// Returns the lowest nice value of what matches if set is NULL
+static int_t do_priority(int_t which, pid_t_ who, const int *set, int *lowest) {
+    if (which < PRIO_PROCESS_ || which > PRIO_USER_)
+        return _EINVAL;
+    lock(&pids_lock);
+    if (who == 0)
+        who = which == PRIO_PROCESS_ ? current->pid : which == PRIO_PGRP_ ? current->group->pgid : (pid_t_) current->uid;
+    int_t res = _ESRCH;
+    *lowest = 19;
+    for (pid_t_ pid = which == PRIO_PROCESS_ ? who : 1; pid > 0 && pid <= MAX_PID; pid++) {
+        struct task *task = pid_get_task(pid);
+        if (task != NULL && !task->exiting && priority_matches(task, which, who)) {
+            int err = set != NULL ? set_nice(task, *set) : 0;
+            if (res == _ESRCH || err < 0)
+                res = err;
+            if (task->nice < *lowest)
+                *lowest = task->nice;
+        }
+        if (which == PRIO_PROCESS_)
+            break;
+    }
+    unlock(&pids_lock);
+    return res;
+}
+
+// The nice value is remembered and passed on, but it doesn't change how much CPU time a program gets
 int_t sys_getpriority(int_t which, pid_t_ who) {
     STRACE("getpriority(%d, %d)", which, who);
-    return 20;
+    int nice;
+    int_t err = do_priority(which, who, NULL, &nice);
+    return err < 0 ? err : 20 - nice; // so it's never negative
 }
 int_t sys_setpriority(int_t which, pid_t_ who, int_t prio) {
     STRACE("setpriority(%d, %d, %d)", which, who, prio);
-    return 0;
+    int nice = prio < -20 ? -20 : prio > 19 ? 19 : prio, lowest;
+    return do_priority(which, who, &nice, &lowest);
 }
 
 // realtime scheduling stubs
@@ -370,6 +573,9 @@ int_t sys_sched_getattr(pid_t_ pid, addr_t attr_addr, dword_t size, dword_t flag
     struct sched_attr_ attr = {.size = sizeof(attr), .policy = SCHED_OTHER_};
     if (pid < 0 || flags != 0 || size < sizeof(attr))
         return _EINVAL;
+    int err = do_priority(PRIO_PROCESS_, pid, NULL, &attr.nice);
+    if (err < 0)
+        return err;
     return user_put(attr_addr, attr) ? _EFAULT : 0;
 }
 int_t sys_sched_setattr(pid_t_ pid, addr_t attr_addr, dword_t flags) {
@@ -380,5 +586,8 @@ int_t sys_sched_setattr(pid_t_ pid, addr_t attr_addr, dword_t flags) {
     // SCHED_BATCH and SCHED_IDLE are hints
     if (pid < 0 || flags != 0 || attr.priority != 0)
         return _EINVAL;
-    return attr.policy == SCHED_OTHER_ || attr.policy == 3 || attr.policy == 5 ? 0 : _EPERM;
+    if (attr.policy != SCHED_OTHER_ && attr.policy != 3 && attr.policy != 5)
+        return _EPERM;
+    int nice = attr.nice < -20 ? -20 : attr.nice > 19 ? 19 : attr.nice, lowest;
+    return do_priority(PRIO_PROCESS_, pid, &nice, &lowest);
 }

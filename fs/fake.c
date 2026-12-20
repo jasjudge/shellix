@@ -335,6 +335,18 @@ static void fake_stat_setattr(struct shellix_stat *shellixstat, struct attr attr
     }
 }
 
+// The owner and permissions are only in the database. Set the real file's permissions to what they already are, so that
+// its ctime changes like on Linux.
+static void touch_ctime(int at, const char *path) {
+    struct stat stat;
+    if (path == NULL) {
+        if (fstat(at, &stat) == 0)
+            fchmod(at, stat.st_mode & 07777);
+    } else if (fstatat(at, fix_path(path), &stat, AT_SYMLINK_NOFOLLOW) == 0) {
+        fchmodat(at, fix_path(path), stat.st_mode & 07777, AT_SYMLINK_NOFOLLOW);
+    }
+}
+
 static int fakefs_setattr(struct mount *mount, const char *path, struct attr attr) {
     struct fakefs_db *fs = &mount->fakefs;
     if (attr.type == attr_size)
@@ -349,6 +361,7 @@ static int fakefs_setattr(struct mount *mount, const char *path, struct attr att
     fake_stat_setattr(&shellixstat, attr);
     inode_write_stat(fs, inode, &shellixstat);
     db_commit(fs);
+    touch_ctime(mount->root_fd, path);
     return 0;
 }
 
@@ -378,6 +391,7 @@ static int fakefs_fsetattr(struct fd *fd, struct attr attr) {
     fake_stat_setattr(&shellixstat, attr);
     inode_write_stat(fs, fd->fake_inode, &shellixstat);
     db_commit(fs);
+    touch_ctime(fd->real_fd, NULL);
     return 0;
 }
 

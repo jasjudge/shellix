@@ -5,6 +5,7 @@
 #include "kernel/calls.h"
 #include "kernel/errno.h"
 #include "kernel/task.h"
+#include "kernel/inotify.h"
 #include "kernel/fs.h"
 #include "fs/fd.h"
 #include "fs/poll.h"
@@ -1207,7 +1208,14 @@ static int generic_fsetattr(struct fd *fd, struct attr attr) {
         return _EPERM;
     if (fd_on_readonly_mount(fd))
         return _EROFS;
-    return fd->mount->fs->fsetattr(fd, attr);
+    struct statbuf stat;
+    if (attr.type == attr_size && rlimit(RLIMIT_FSIZE_) != RLIM_INFINITY_ && fd->mount->fs->fstat(fd, &stat) >= 0 &&
+            (qword_t) attr.size > stat.size && fsize_limit(attr.size - 1, 1) < 0)
+        return _EFBIG;
+    int err = fd->mount->fs->fsetattr(fd, attr);
+    if (err >= 0)
+        inotify_fd_event(fd, attr.type == attr_size ? IN_MODIFY_ : IN_ATTRIB_);
+    return err;
 }
 
 dword_t sys_fchmod(fd_t f, dword_t mode) {

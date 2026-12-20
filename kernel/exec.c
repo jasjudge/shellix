@@ -217,8 +217,10 @@ static int elf_exec(struct fd *fd, const char *file, struct exec_args argv, stru
     struct mm *new_mm = mm_new();
     if (new_mm == NULL)
         return _ENOMEM;
-    if (current->mem != NULL)
+    if (current->mem != NULL) {
         futex_release_robust();
+        rusage_note_memory();
+    }
     lock(&current->general_lock);
     struct mm *old_mm = current->mm;
     task_set_mm(current, new_mm);

@@ -33,6 +33,11 @@ struct task {
     char comm[16] __strncpy_safe; // locked by general_lock
     bool did_exec; // for that one annoying setsid edge case
     bool undumpable; // prctl(PR_SET_DUMPABLE, 0); inherited by fork, cleared by exec
+    int nice; // only remembered, iOS decides what runs
+    // Set by the thread itself when it starts, so others can ask how much CPU time it used. Locked by pids_lock.
+    pthread_t cpu_thread;
+    bool has_cpu_thread;
+    bool rusage_counted; // in group->rusage, locked by group->lock
     bool no_new_privs; // setuid and setgid don't do anything
     struct seccomp_filter *seccomp;
 
@@ -59,9 +64,6 @@ struct task {
     // Per-thread pipe for futex_wait wakeup (reused across calls to avoid
     // pipe creation overhead in Go runtime spin loops)
     int futex_pipe[2]; // [0]=read, [1]=write; -1 if not yet created
-    // Timestamp (CLOCK_MONOTONIC ns) of last time blocking became false.
-    // Used by deadlock detector to check how long ALL threads have been stuck.
-    uint64_t last_unblocked_ns;
 
     struct {
         // Locks all ptrace-related things
@@ -198,7 +200,7 @@ struct posix_timer {
 struct tgroup {
     struct list threads; // locked by pids_lock, by majority vote
     struct task *leader; // immutable
-    struct rusage_ rusage;
+    struct rusage_ rusage; // of threads that exited
 
     // locked by pids_lock
     pid_t_ sid, pgid;
@@ -214,6 +216,8 @@ struct tgroup {
     struct posix_timer posix_timers[TIMERS_MAX];
 
     struct rlimit_ limits[RLIMIT_NLIMITS_];
+    struct timer *cpu_timer; // enforces RLIMIT_CPU, locked by pids_lock
+    rlim_t_ cpu_warned; // seconds that SIGXCPU was sent at
     int oom_score_adj; // only there to be read back, iOS decides itself
 
     // From https://twitter.com/tblodt/status/957706819236904960
@@ -236,11 +240,6 @@ struct tgroup {
 
     // Monotonically increasing syscall counter for deadlock detection.
     atomic_uint syscall_count;
-
-    // Timestamp of last real progress (non-blocking syscall completion).
-    // Updated atomically. Used by futex/poll safety valves to detect
-    // process-wide hangs where all threads are idle.
-    _Atomic uint64_t last_progress_ns;
 
     // for everything in this struct not locked by something else
     lock_t lock;

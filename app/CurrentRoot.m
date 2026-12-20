@@ -36,23 +36,25 @@ static int remove_directory(const char *path) {
     return generic_rmdirat(AT_PWD, path);
 }
 
-static const char ssh_agent_script[] =
-    "# Added by Shellix. Starts ssh-agent if it's installed, and uses the same one in every\n"
-    "# window. Delete this file if you don't want that.\n"
-    "if [ -z \"$SSH_AUTH_SOCK\" ] && command -v ssh-agent >/dev/null 2>&1; then\n"
-    "    export SSH_AUTH_SOCK=\"$HOME/.ssh/agent.sock\"\n"
-    "    ssh-add -l >/dev/null 2>&1\n"
-    "    if [ $? = 2 ]; then\n"
-    "        # not running, or left over from before Shellix was closed\n"
-    "        [ -d \"$HOME/.ssh\" ] || mkdir -m 700 \"$HOME/.ssh\"\n"
-    "        rm -f \"$SSH_AUTH_SOCK\"\n"
-    "        ssh-agent -a \"$SSH_AUTH_SOCK\" >/dev/null 2>&1\n"
-    "    fi\n"
-    "fi\n";
+// Earlier versions added this as /etc/profile.d/ssh-agent.sh. It's only here to recognize it, with the name that the app
+// had at the time.
+#define SSH_AGENT_SCRIPT(app) \
+    "# Added by " app ". Starts ssh-agent if it's installed, and uses the same one in every\n" \
+    "# window. Delete this file if you don't want that.\n" \
+    "if [ -z \"$SSH_AUTH_SOCK\" ] && command -v ssh-agent >/dev/null 2>&1; then\n" \
+    "    export SSH_AUTH_SOCK=\"$HOME/.ssh/agent.sock\"\n" \
+    "    ssh-add -l >/dev/null 2>&1\n" \
+    "    if [ $? = 2 ]; then\n" \
+    "        # not running, or left over from before " app " was closed\n" \
+    "        [ -d \"$HOME/.ssh\" ] || mkdir -m 700 \"$HOME/.ssh\"\n" \
+    "        rm -f \"$SSH_AUTH_SOCK\"\n" \
+    "        ssh-agent -a \"$SSH_AUTH_SOCK\" >/dev/null 2>&1\n" \
+    "    fi\n" \
+    "fi\n"
 
 static const char ssh_config[] =
-    "# Added by Shellix. After you type the passphrase for a key, ssh-agent remembers it until\n"
-    "# Shellix is closed. Delete this file if you don't want that.\n"
+    "# Added by Shellix. If ssh-agent is running, it remembers a key after you type its\n"
+    "# passphrase. Delete this file if you don't want that.\n"
     "AddKeysToAgent yes\n";
 
 // Don't replace something that was already there
@@ -63,25 +65,35 @@ static bool write_new_file(const char *path, const char *contents) {
     return write_file(path, contents, strlen(contents)) >= 0;
 }
 
-// Adds a script to start ssh-agent in login shells, and makes ssh add keys to it. Each
-// of these only happens once, so that changing or deleting the files works.
-// /ish/ssh-agent is how many of them have been done.
-static void FsInstallSshAgent(void) {
+// Removes the script that started ssh-agent in every window, unless it was changed
+static void remove_ssh_agent_script(void) {
+    const char *path = "/etc/profile.d/ssh-agent.sh";
+    char buf[1024] = {};
+    if (read_file(path, buf, sizeof(buf) - 1) <= 0)
+        return;
+    if (strcmp(buf, SSH_AGENT_SCRIPT("Shellix")) == 0 || strcmp(buf, SSH_AGENT_SCRIPT("iSH")) == 0)
+        generic_unlinkat(AT_PWD, path);
+}
+
+// Makes ssh add keys to ssh-agent, if the user started it. This only happens once, so that changing or deleting the file
+// works. /ish/ssh-agent is 3 when all of this has been done. Before that, ssh-agent was started by default.
+static void FsInstallSshConfig(void) {
     char buf[10] = {};
     int version = 0;
     if (read_file("/ish/ssh-agent", buf, sizeof(buf) - 1) > 0)
         version = atoi(buf);
-    if (version >= 2)
+    if (version >= 3)
         return;
 
-    if (version < 1 && !write_new_file("/etc/profile.d/ssh-agent.sh", ssh_agent_script))
-        return;
-    // ssh might not be installed yet
-    generic_mkdirat(AT_PWD, "/etc/ssh", 0755);
-    generic_mkdirat(AT_PWD, "/etc/ssh/ssh_config.d", 0755);
-    if (!write_new_file("/etc/ssh/ssh_config.d/ish.conf", ssh_config))
-        return;
-    write_file("/ish/ssh-agent", "2\n", 2);
+    remove_ssh_agent_script();
+    if (version < 2) {
+        // ssh might not be installed yet
+        generic_mkdirat(AT_PWD, "/etc/ssh", 0755);
+        generic_mkdirat(AT_PWD, "/etc/ssh/ssh_config.d", 0755);
+        if (!write_new_file("/etc/ssh/ssh_config.d/ish.conf", ssh_config))
+            return;
+    }
+    write_file("/ish/ssh-agent", "3\n", 2);
 }
 
 static const char la_script[] =
@@ -232,7 +244,7 @@ void FsInitialize(void) {
             fs_shellix_apk_version = version.intValue;
         }
 
-        FsInstallSshAgent();
+        FsInstallSshConfig();
         FsInstallCommands();
         FsInstallColor();
 

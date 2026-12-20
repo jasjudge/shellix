@@ -29,7 +29,7 @@ void (*proc_shellix_keepalive_describe)(char *buf, size_t size);
 int (*proc_shellix_share)(const char *host_dir);
 bool (*proc_shellix_clipboard_has_image)(void);
 bool (*proc_shellix_clipboard_has_text)(void);
-ssize_t (*proc_shellix_clipboard_read_image)(char *buf, size_t size, off_t off);
+ssize_t (*proc_shellix_clipboard_read_file)(const char *extension, char *buf, size_t size, off_t off);
 void (*proc_shellix_report_name)(char *buf, size_t size);
 int (*proc_shellix_report_write)(const char *data, size_t size, off_t off);
 
@@ -334,10 +334,11 @@ static int proc_shellix_show_clipboard(struct proc_entry *UNUSED(entry), struct 
         proc_printf(buf, "UTF8_STRING\ntext/plain\n");
     return 0;
 }
-static ssize_t proc_shellix_pread_clipboard_image(struct proc_entry *UNUSED(entry), struct proc_data *data, off_t off) {
-    if (proc_shellix_clipboard_read_image == NULL)
+static ssize_t proc_shellix_pread_clipboard_file(struct proc_entry *entry, struct proc_data *data, off_t off) {
+    if (proc_shellix_clipboard_read_file == NULL)
         return _ENOTSUP;
-    ssize_t n = proc_shellix_clipboard_read_image(data->data, data->size, off);
+    const char *extension = strrchr(entry->meta->name, '.') + 1;
+    ssize_t n = proc_shellix_clipboard_read_file(extension, data->data, data->size, off);
     return n < 0 ? _ENODATA : n;
 }
 
@@ -363,7 +364,11 @@ static ssize_t proc_shellix_write_report(struct proc_entry *UNUSED(entry), struc
 
 struct proc_children proc_shellix_children = PROC_CHILDREN({
     {"clipboard", .show = proc_shellix_show_clipboard},
-    {"clipboard.png", .pread = proc_shellix_pread_clipboard_image},
+    {"clipboard.gif", .pread = proc_shellix_pread_clipboard_file},
+    {"clipboard.jpg", .pread = proc_shellix_pread_clipboard_file},
+    {"clipboard.pdf", .pread = proc_shellix_pread_clipboard_file},
+    {"clipboard.png", .pread = proc_shellix_pread_clipboard_file},
+    {"clipboard.webp", .pread = proc_shellix_pread_clipboard_file},
     {"colors", .show = proc_shellix_show_colors},
     {".defaults", S_IFDIR, .readdir = proc_shellix_underlying_defaults_readdir},
     {"defaults", S_IFDIR, .readdir = proc_shellix_defaults_readdir},

@@ -49,6 +49,10 @@ struct mem {
 
     struct mem_reservation *reservations;
 
+    // Mapped pages, and the most there ever were (for ru_maxrss)
+    pages_t page_count;
+    _Atomic pages_t max_page_count;
+
     wrlock_t lock;
     lock_t cow_lock;
 };

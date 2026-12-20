@@ -5,6 +5,7 @@
 //  Created by Theodore Dubois on 11/3/17.
 //
 
+#import "PasteboardDevice.h"
 #import "ScrollbarView.h"
 #import "TerminalView.h"
 #import "UserPreferences.h"
@@ -449,9 +450,11 @@ static const CGFloat PROGRAM_SCROLL_HEIGHT = 1000000;
     if (string) {
         self.markedText = nil;
         [self.terminal paste:string];
-    } else if (UIPasteboard.generalPasteboard.hasImages) {
+    } else {
         // Programs get the name of a file with the picture, like when a file is dropped on other terminals
-        [self.terminal paste:@"/proc/ish/clipboard.png"];
+        NSString *path = ClipboardFilePath(self.terminal.foregroundUser);
+        if (path != nil)
+            [self.terminal paste:path];
     }
 }
 

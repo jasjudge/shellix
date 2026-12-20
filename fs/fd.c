@@ -5,6 +5,7 @@
 #include "kernel/resource.h"
 #include "kernel/fs.h"
 #include "fs/poll.h"
+#include "kernel/inotify.h"
 #include "fs/fd.h"
 #include "fs/inode.h"
 
@@ -35,6 +36,8 @@ struct fd *fd_retain(struct fd *fd) {
 int fd_close(struct fd *fd) {
     int err = 0;
     if (--fd->refcount == 0) {
+        if (fd->opened)
+            inotify_fd_event(fd, fd->flags & (O_WRONLY_ | O_RDWR_) ? IN_CLOSE_WRITE_ : IN_CLOSE_NOWRITE_);
         poll_cleanup_fd(fd);
         file_lock_remove_owned_by(fd, fd); // F_OFD_SETLK
         if (fd->ops->close)

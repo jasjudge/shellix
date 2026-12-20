@@ -174,6 +174,8 @@ static struct tgroup *tgroup_copy(struct tgroup *old_group) {
         unlock(&group->tty->lock);
     }
     group->itimer = NULL;
+    group->cpu_timer = NULL;
+    group->cpu_warned = 0;
     // POSIX timers are not inherited across fork
     for (int i = 0; i < TIMERS_MAX; i++) {
         group->posix_timers[i] = (struct posix_timer) {};
@@ -181,13 +183,6 @@ static struct tgroup *tgroup_copy(struct tgroup *old_group) {
     group->doing_group_exit = false;
     group->rusage = (struct rusage_) {}; // of threads that exited, which were the parent's
     group->children_rusage = (struct rusage_) {};
-    {
-        struct timespec _ts;
-        clock_gettime(CLOCK_MONOTONIC, &_ts);
-        atomic_store_explicit(&group->last_progress_ns,
-            (uint64_t)_ts.tv_sec * 1000000000ULL + _ts.tv_nsec,
-            memory_order_relaxed);
-    }
     cond_init(&group->child_exit);
     cond_init(&group->stopped_cond);
     lock_init(&group->lock);
@@ -348,6 +343,8 @@ static dword_t do_clone(dword_t flags, addr_t stack, addr_t ptid, addr_t tls, ad
     // guest as clone() failing -- the alternative is a task that exists but
     // never runs, and a vfork parent that waits on it forever.
     // [T-shellix-jit-oom-abort]
+    if (!(flags & CLONE_THREAD_))
+        cpu_limit_start(task->group);
     int start_err = task_start(task);
     if (start_err >= 0)
         atomic_fetch_add(&shellix_guest_forks, 1);   // [T-shellix-cpu-top]
@@ -359,6 +356,8 @@ static dword_t do_clone(dword_t flags, addr_t stack, addr_t ptid, addr_t tls, ad
             cond_destroy(&vfork.cond);
         }
         lock(&pids_lock);
+        if (!(flags & CLONE_THREAD_))
+            cpu_limit_stop(task->group);
         ptrace_unlink(task);
         task_destroy(task);
         unlock(&pids_lock);

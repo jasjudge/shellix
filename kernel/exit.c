@@ -35,6 +35,7 @@ static bool exit_tgroup(struct task *task) {
         // - locking pids_lock first, which do_exit did
         if (group->itimer)
             timer_free(group->itimer);
+        cpu_limit_stop(group);
 
         // The group will be removed from its group and session by reap_if_zombie,
         // because fish tries to set the pgid to that of an exited but not reaped
@@ -127,6 +128,7 @@ noreturn void do_exit(int status) {
     // sees NULL and returns ESRCH-shellix. Never destroy under general_lock —
     // mem_destroy closes fds and may take other locks.
     if (current->mm != NULL) {
+        rusage_note_memory();
         lock(&current->general_lock);
         struct mm *mm = current->mm;
         current->mm = NULL;
@@ -163,6 +165,7 @@ noreturn void do_exit(int status) {
     struct rusage_ rusage = rusage_get_current();
     lock(&current->group->lock);
     rusage_add(&current->group->rusage, &rusage);
+    current->rusage_counted = true;
     struct rusage_ group_rusage = current->group->rusage;
     unlock(&current->group->lock);
 
@@ -796,17 +799,6 @@ retry:
     if (task_orphaned(current)) {
         err = _EINTR;
         goto error;
-    }
-    {
-        // Update last_progress_ns: waitpid is actively polling for a child,
-        // this is real work (not a stuck thread). Prevents the poll_wait
-        // safety valve from killing a parent waiting for a long-running child.
-        struct timespec _ts;
-        clock_gettime(CLOCK_MONOTONIC, &_ts);
-        uint64_t now = (uint64_t)_ts.tv_sec * 1000000000ULL + _ts.tv_nsec;
-        current->last_unblocked_ns = now;
-        atomic_store_explicit(&current->group->last_progress_ns, now,
-                              memory_order_relaxed);
     }
     goto retry;
 
