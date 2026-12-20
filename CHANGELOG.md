@@ -14,6 +14,8 @@ Changes made in this fork by [jasjudge](https://github.com/jasjudge), compared t
 - `chmod` and `chown` change the ctime of a file, and a deleted file or a memfd that's opened again through `/proc/self/fd` starts at the beginning.
 - `getrusage`, `times` and the CPU time clocks count all threads of a program, and `getrusage` shows how much memory was used.
 - Servers and other programs that run in the background aren't ended anymore after waiting for 60 seconds with nothing to do. Their sockets also stayed open without answering, so whatever connected to them waited forever.
+- Each filesystem has its own iOS folders that were mounted with `mount -t ios`. They used to be mounted again in every filesystem, even where the folder for them didn't exist.
+- A mount inside another mount shows its own files. The files of the outer one were used instead, if that was used just before.
 - `ssh-agent` isn't started by default anymore, because a new window had no prompt when it didn't answer. `/etc/profile.d/ssh-agent.sh` is removed if it wasn't changed. To use it, run `eval $(ssh-agent)`, then `ssh-add`.
 - Connecting to a unix socket whose program is gone fails with "Connection refused", like on Linux, instead of "No such file or directory".
 - Pasting tells programs that the text was pasted if they asked for it (bracketed paste), so a shell or an editor doesn't run or indent every line.

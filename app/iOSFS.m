@@ -9,6 +9,7 @@
 #import <UIKit/UIKit.h>
 #include <sys/stat.h>
 #include "SceneDelegate.h"
+#import "Roots.h"
 #include "iOSFS.h"
 #include "kernel/fs.h"
 #include "kernel/errno.h"
@@ -97,35 +98,75 @@ static NSURL *url_for_mount(struct mount *mount) {
     return (__bridge NSURL *) mount->data;
 }
 
-NSString *const kMountBookmarks = @"iOS Mount Bookmarks";
+// The folders that are mounted again when the app starts. Each filesystem has its own list, in a file next to its data,
+// so that the list goes along when the filesystem is renamed, reset or deleted.
+static NSURL *mounts_file(NSString *root) {
+    return [[Roots.instance rootUrl:root] URLByAppendingPathComponent:@"mounts.plist"];
+}
+// Earlier versions had one list for all filesystems, in the user defaults
+static NSString *const kOldMountBookmarks = @"iOS Mount Bookmarks";
 #define BOOKMARK_PATH_ENCODING NSISOLatin1StringEncoding
 // To avoid locking issues, only access from the main thread
 static NSMutableDictionary<NSString *, NSData *> *ios_mount_bookmarks;
+static NSURL *ios_mounts_file; // of the filesystem that's running
 static bool mount_from_bookmarks = false; // This is a hack because I am bad at parameter passing
 static void sync_bookmarks(void) {
-    [NSUserDefaults.standardUserDefaults setObject:ios_mount_bookmarks forKey:kMountBookmarks];
+    if (ios_mount_bookmarks.count == 0)
+        [NSFileManager.defaultManager removeItemAtURL:ios_mounts_file error:nil];
+    else if (![ios_mount_bookmarks writeToURL:ios_mounts_file atomically:YES])
+        NSLog(@"couldn't save the list of mounted folders");
 }
+
+static NSArray<NSString *> *parents_first(NSDictionary<NSString *, NSData *> *bookmarks) {
+    return [bookmarks.allKeys sortedArrayUsingSelector:@selector(compare:)];
+}
+static bool is_directory(NSString *path) {
+    struct statbuf stat;
+    return generic_statat(AT_PWD, [path cStringUsingEncoding:BOOKMARK_PATH_ENCODING], &stat, true) == 0 && S_ISDIR(stat.mode);
+}
+static void restore_bookmark(NSString *path) {
+    const char *point = [path cStringUsingEncoding:BOOKMARK_PATH_ENCODING];
+    int err = is_directory(path) ? do_mount(&iosfs, point, point, "", 0) : _ENOENT;
+    if (err < 0) {
+        NSLog(@"restoring bookmark %@ failed with error %d", path, err);
+        [ios_mount_bookmarks removeObjectForKey:path];
+    }
+}
+
 void iosfs_init(void) {
-    ios_mount_bookmarks = [NSUserDefaults.standardUserDefaults dictionaryForKey:kMountBookmarks].mutableCopy;
+    ios_mounts_file = mounts_file(Roots.instance.defaultRoot);
+    ios_mount_bookmarks = [NSDictionary dictionaryWithContentsOfURL:ios_mounts_file].mutableCopy;
     if (ios_mount_bookmarks == nil)
         ios_mount_bookmarks = [NSMutableDictionary new];
 
     mount_from_bookmarks = true;
-    for (NSString *path in ios_mount_bookmarks.allKeys) {
-        const char *point = [path cStringUsingEncoding:BOOKMARK_PATH_ENCODING];
-        int err = do_mount(&iosfs, point, point, "", 0);
-        if (err < 0) {
-            NSLog(@"restoring bookmark %@ failed with error %d", path, err);
-            [ios_mount_bookmarks removeObjectForKey:path];
-        }
+    for (NSString *path in parents_first(ios_mount_bookmarks))
+        restore_bookmark(path);
+
+    // The old list doesn't say which filesystem a folder was mounted in, so each one goes to the first filesystem that has
+    // the folder it was mounted on. The others stay in the list until then.
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    NSMutableDictionary<NSString *, NSData *> *old = [defaults dictionaryForKey:kOldMountBookmarks].mutableCopy;
+    NSUInteger old_count = old.count;
+    for (NSString *path in parents_first(old)) {
+        if (ios_mount_bookmarks[path] != nil || !is_directory(path))
+            continue;
+        ios_mount_bookmarks[path] = old[path];
+        [old removeObjectForKey:path];
+        restore_bookmark(path);
     }
     mount_from_bookmarks = false;
     sync_bookmarks();
+    // After saving the new list, so that nothing is lost if the app is closed in between
+    if (old.count != old_count)
+        [defaults setObject:old.count ? old : nil forKey:kOldMountBookmarks];
 }
 
 void iosfs_clear_all_bookmarks(void) {
     [ios_mount_bookmarks removeAllObjects];
-    sync_bookmarks();
+    for (NSString *root in Roots.instance.roots)
+        [NSFileManager.defaultManager removeItemAtURL:mounts_file(root) error:nil];
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:kOldMountBookmarks];
 }
 
 static int iosfs_mount(struct mount *mount) {

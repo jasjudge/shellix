@@ -33,6 +33,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/resource.h>
+#include <sys/mount.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -1374,6 +1375,44 @@ static void test_dead_socket(void) {
     }
 }
 
+static bool has_text(const char *path, const char *text) {
+    char buf[64] = {0};
+    int fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return false;
+    ssize_t n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    return n == (ssize_t) strlen(text) && strcmp(buf, text) == 0;
+}
+static void put_text(const char *path, const char *text) {
+    int fd = open(path, O_CREAT | O_TRUNC | O_WRONLY, 0644);
+    (void) !write(fd, text, strlen(text));
+    close(fd);
+}
+
+static void test_nested_mounts(void) {
+    section("a mount inside a mount");
+    mkdir("/tmp/regress_mnt", 0755);
+    if (mount("none", "/tmp/regress_mnt", "tmpfs", 0, NULL) < 0) {
+        check(0, "mount a tmpfs");
+        return;
+    }
+    mkdir("/tmp/regress_mnt/in", 0755);
+    put_text("/tmp/regress_mnt/in/file", "outer");
+    check(mount("none", "/tmp/regress_mnt/in", "tmpfs", 0, NULL) == 0, "mount another one inside it");
+    // Using the outer one first must not matter
+    struct stat st;
+    stat("/tmp/regress_mnt", &st);
+    check(stat("/tmp/regress_mnt/in/file", &st) < 0 && errno == ENOENT, "the inner one is empty");
+    put_text("/tmp/regress_mnt/file", "a");
+    put_text("/tmp/regress_mnt/in/file", "inner");
+    check(has_text("/tmp/regress_mnt/file", "a") && has_text("/tmp/regress_mnt/in/file", "inner"), "each has its own file");
+    check(umount("/tmp/regress_mnt/in") == 0, "unmount the inner one");
+    check(has_text("/tmp/regress_mnt/in/file", "outer"), "the file under it is back, unchanged");
+    check(umount("/tmp/regress_mnt") == 0, "unmount the outer one");
+    rmdir("/tmp/regress_mnt");
+}
+
 int main(int argc, char **argv) {
     // Optional extra path to check stat/fstat on, e.g. a fakefs mount point.
     const char *extra_path = argc > 1 ? argv[1] : NULL;
@@ -1422,6 +1461,7 @@ int main(int argc, char **argv) {
     test_limits();
     test_reopen_and_ctime();
     test_dead_socket();
+    test_nested_mounts();
     test_waitpid_across_timeout();
     test_signal_still_interrupts();
     test_waitid_siginfo();
