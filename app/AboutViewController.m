@@ -133,7 +133,7 @@
     } else if (cell == self.openGithub) {
         [UIApplication openURL:@"https://github.com/jasjudge/shellix"];
     } else if (cell == self.openPrivacyPolicy) {
-        [UIApplication openURL:@"https://github.com/jasjudge/shellix/blob/master/PRIVACY.md"];
+        [UIApplication openURL:@"https://github.com/jasjudge/shellix/blob/main/PRIVACY.md"];
     } else if (cell == self.resetRepositoriesCell) {
         [self confirmResetRepositories];
     } else if (cell == self.openLicenses) {
