@@ -33,6 +33,7 @@ Shellix needs iOS 15 or later. Use **Send Beta Feedback** in TestFlight, or [ope
 - **Encodes video in hardware** with the `hwencode` command.
 - **Supports iPhone Duo.** The layout adapts when it's folded, unfolded, or propped up like a laptop, with the extra keys in the fold.
 - **Remembers SSH keys** until the app is closed, if OpenSSH is installed.
+- **Runs Claude Code**, Anthropic's coding tool, on the device itself, in build 842 or later. [Install it from this page](https://shellix-repo.jasjudge.com/#claude) (about 340 MB). It needs an internet connection and a Claude account. This is experimental: it can't read large pictures yet, and scrolling and typing can lag a little. Shellix isn't made or endorsed by Anthropic.
 
 <p align="center">
 <img src="docs/images/duo-mockup.jpg" width="80%" alt="Shellix on an iPhone Duo, propped up like a laptop">
