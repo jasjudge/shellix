@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for testing Shellix! How to make the results file is in [tests/device](https://github.com/jasjudge/shellix/tree/master/tests/device#readme).
+        Thanks for testing Shellix! How to make the results file is in [tests/device](https://github.com/jasjudge/shellix/tree/main/tests/device#readme).
         It's named like `Shellix_1.0-824_iOS27.3_iPhone19,4_2026-12-10_2144.txt` (older versions of shellix-test called it `test.out`).
         It has no personal information: only the Shellix and iOS versions, the model code, the test results and short pieces of their output.
   - type: input

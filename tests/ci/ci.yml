@@ -1,13 +1,13 @@
 # Not turned on yet. To turn it on, move this file to .github/workflows/ci.yml.
 name: CI
 
-# Checks every change to master and every pull request: runs shellix-test with the command line version of
+# Checks every change to main and every pull request: runs shellix-test with the command line version of
 # Shellix, and builds the iPhone app (not signed, not uploaded anywhere).
 on:
   push:
-    branches: [master]
+    branches: [main]
   pull_request:
-    branches: [master]
+    branches: [main]
   workflow_dispatch:
 
 jobs:

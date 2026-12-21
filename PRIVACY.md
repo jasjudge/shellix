@@ -36,4 +36,4 @@ Issues on GitHub are public. Please don't include passwords, keys, or other priv
 
 ## Changes and questions
 
-Changes to this policy will be published on this page, and [its history](https://github.com/jasjudge/shellix/commits/master/PRIVACY.md) shows what changed. If you have questions, please [open an issue](https://github.com/jasjudge/shellix/issues).
+Changes to this policy will be published on this page, and [its history](https://github.com/jasjudge/shellix/commits/main/PRIVACY.md) shows what changed. If you have questions, please [open an issue](https://github.com/jasjudge/shellix/issues).

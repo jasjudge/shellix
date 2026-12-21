@@ -1,10 +1,10 @@
 # Publishes the website in docs/ to GitHub Pages (shellix.jasjudge.com),
-# only when a push to master changes something in docs/, or by hand.
+# only when a push to main changes something in docs/, or by hand.
 name: Website
 
 on:
   push:
-    branches: [master]
+    branches: [main]
     paths: ['docs/**']
   workflow_dispatch:
 

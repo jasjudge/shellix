@@ -1,6 +1,6 @@
 # Automatic check (not turned on yet)
 
-`ci.yml` is a GitHub Actions job that checks every change to master and every pull request. It:
+`ci.yml` is a GitHub Actions job that checks every change to main and every pull request. It:
 
 1. builds the command line version of Shellix on a Mac,
 2. makes a new Alpine filesystem from `deps/rootfs`, installs the programs that shellix-test tries, and runs
