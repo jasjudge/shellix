@@ -26,14 +26,28 @@
 <p><a class="btn" id="add" href="shellix://type?command=wget%20-qO-%20https%3A%2F%2Fshellix-repo.jasjudge.com%2Finstall.sh%20%7C%20sh">Add to Shellix</a></p>
 <p class="muted">Opens Shellix and types the command for you. Press Return to run it. Or copy it and run it in Shellix:</p>
 <div class="cmd"><code id="install">wget -qO- https://shellix-repo.jasjudge.com/install.sh | sh</code><button class="copy" type="button" data-copy-from="install">Copy</button></div>
-<p class="muted">To remove the repository again (installed apps stay until <code>apk del</code>):</p>
-<div class="cmd"><code id="remove">wget -qO- https://shellix-repo.jasjudge.com/install.sh | <span class="nb">sh -s -- --remove</span></code><button class="copy" type="button" data-copy-from="remove">Copy</button></div>
 </section>
 
 <section class="panel glass" aria-live="polite">
 <h2>Apps <span class="count" id="count"></span></h2>
 <ul class="apps" id="apps"><li class="muted">Loading the list…</li></ul>
-<p class="muted">Newest updates first. Update installed apps with <code>apk upgrade</code>.</p>
+<p class="muted">Newest updates first. Install opens Shellix and types the command, after you've added the repository. Update installed apps with <code>apk upgrade</code>.</p>
+</section>
+
+<section class="panel glass" id="claude">
+<h2>Claude Code</h2>
+<p>Adds Anthropic's repository and installs Claude Code from it (about 340 MB). To update it later, run <code>apk update &amp;&amp; apk upgrade <span class="nb">claude-code</span></code>.</p>
+<p><a class="btn" href="shellix://type?command=wget%20-qO-%20https%3A%2F%2Fshellix-repo.jasjudge.com%2Fclaude.sh%20%7C%20sh">Install Claude</a></p>
+<p class="muted">Needs build 842 or later, an internet connection and a Claude account. Or copy the command and run it in Shellix:</p>
+<div class="cmd"><code id="claude-install">wget -qO- https://shellix-repo.jasjudge.com/claude.sh | sh</code><button class="copy" type="button" data-copy-from="claude-install">Copy</button></div>
+</section>
+
+<section class="panel glass">
+<h2>Remove the repositories</h2>
+<p><strong>Shellix repository.</strong> Apps you already installed stay until you remove them with <code>apk del NAME</code>.</p>
+<div class="cmd"><code id="remove">wget -qO- https://shellix-repo.jasjudge.com/install.sh | sh -s -- --remove</code><button class="copy" type="button" data-copy-from="remove">Copy</button></div>
+<p class="next"><strong>Anthropic's repository.</strong> This removes Claude Code too, but keeps your settings in <code>~/.claude</code>.</p>
+<div class="cmd"><code id="claude-remove">wget -qO- https://shellix-repo.jasjudge.com/claude.sh | sh -s -- --remove</code><button class="copy" type="button" data-copy-from="claude-remove">Copy</button></div>
 </section>
 </main>
 <footer><a href="mailto:shellix@jasjudge.com">shellix@jasjudge.com</a> · <a href="https://github.com/jasjudge/shellix">GitHub</a></footer>

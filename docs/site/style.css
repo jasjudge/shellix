@@ -97,6 +97,9 @@ footer a{color:var(--soft)}
 .app h3{font-size:18px;letter-spacing:-.01em}
 .app h3 a{color:inherit}
 .app .ver{font:13px ui-monospace,"SF Mono",Menlo,monospace;color:var(--soft)}
-.app .copy{margin-left:auto}
+.app .copy{margin-left:auto;text-decoration:none}
+.panel .next{margin-top:22px}
+#claude{scroll-margin-top:16px}
+#claude .btn{margin-top:4px}
 .app p{margin-top:6px;color:var(--soft)}
-.cmd .nb{white-space:nowrap}.cmd .wrap{overflow-wrap:anywhere}
+.nb{white-space:nowrap}.cmd .wrap{overflow-wrap:anywhere}
