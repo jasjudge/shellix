@@ -41,6 +41,7 @@
 #include <stddef.h>
 #include <netinet/tcp.h>
 #include <sys/epoll.h>
+#include <sys/timerfd.h>
 #include <arpa/inet.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -2235,6 +2236,70 @@ static void test_tty_line_keys_855(void) {
     sigaction(SIGINT, &old, NULL);
 }
 
+// CLOCK_TAI and the alarm clocks can be read and slept on, and a timerfd takes
+// TFD_TIMER_CANCEL_ON_SET, as on Linux; timerfd_create still refuses the
+// clocks Linux's does
+static double ms_since(struct timespec a) {
+    struct timespec b;
+    clock_gettime(CLOCK_MONOTONIC, &b);
+    return (b.tv_sec - a.tv_sec) * 1e3 + (b.tv_nsec - a.tv_nsec) / 1e6;
+}
+
+static void test_clocks_timerfd_855(void) {
+    struct timespec tai, real, res, start;
+    clock_gettime(CLOCK_REALTIME, &real);
+    check(clock_gettime(CLOCK_TAI, &tai) == 0 && tai.tv_sec - real.tv_sec >= 0 && tai.tv_sec - real.tv_sec < 60,
+            "clock_gettime(CLOCK_TAI) is near CLOCK_REALTIME");
+    check(clock_getres(CLOCK_TAI, &res) == 0, "clock_getres(CLOCK_TAI)");
+    check(clock_gettime(CLOCK_BOOTTIME_ALARM, &res) == 0 && clock_gettime(CLOCK_REALTIME_ALARM, &res) == 0,
+            "the alarm clocks can be read");
+    clock_gettime(CLOCK_TAI, &tai);
+    tai.tv_nsec += 100000000;
+    if (tai.tv_nsec >= 1000000000) {
+        tai.tv_sec++;
+        tai.tv_nsec -= 1000000000;
+    }
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    int r = clock_nanosleep(CLOCK_TAI, TIMER_ABSTIME, &tai, NULL);
+    double slept = ms_since(start);
+    check(r == 0 && slept > 80 && slept < 400, "clock_nanosleep(CLOCK_TAI, TIMER_ABSTIME) sleeps until then");
+    timer_t timer;
+    struct sigevent none = {.sigev_notify = SIGEV_NONE};
+    r = timer_create(CLOCK_TAI, &none, &timer);
+    check(r == 0, "timer_create(CLOCK_TAI)");
+    if (r == 0)
+        timer_delete(timer);
+
+    int fd = timerfd_create(CLOCK_REALTIME, TFD_CLOEXEC);
+    struct itimerspec it = {0};
+    clock_gettime(CLOCK_REALTIME, &it.it_value);
+    it.it_value.tv_nsec += 100000000;
+    if (it.it_value.tv_nsec >= 1000000000) {
+        it.it_value.tv_sec++;
+        it.it_value.tv_nsec -= 1000000000;
+    }
+    r = timerfd_settime(fd, TFD_TIMER_ABSTIME | TFD_TIMER_CANCEL_ON_SET, &it, NULL);
+    check(r == 0, "timerfd_settime takes TFD_TIMER_CANCEL_ON_SET");
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    struct pollfd p = {fd, POLLIN, 0};
+    uint64_t n = 0;
+    check(r == 0 && poll(&p, 1, 2000) == 1 && read(fd, &n, sizeof(n)) == sizeof(n) && n == 1 && ms_since(start) < 400,
+            "and the timer still fires on time");
+    errno = 0;
+    check(timerfd_settime(fd, 1 << 2, &it, NULL) < 0 && errno == EINVAL, "an unknown timerfd_settime flag gives EINVAL");
+    close(fd);
+
+    errno = 0;
+    fd = timerfd_create(CLOCK_TAI, 0);
+    check(fd < 0 && errno == EINVAL, "timerfd_create(CLOCK_TAI) gives EINVAL, as on Linux");
+    if (fd >= 0)
+        close(fd);
+    fd = timerfd_create(CLOCK_BOOTTIME_ALARM, 0);
+    check(fd >= 0, "timerfd_create(CLOCK_BOOTTIME_ALARM)");
+    if (fd >= 0)
+        close(fd);
+}
+
 // A signal to a process group reaches every member, not just the leader
 static void test_pgroup_854(void) {
     for (int mode = 0; mode < 2; mode++) {
@@ -2375,6 +2440,7 @@ int main(int argc, char **argv) {
     test_rt_signal_order_855();
     test_proc_cmdline_fdinfo_855();
     test_tty_line_keys_855();
+    test_clocks_timerfd_855();
 
     printf("\n================ RESULT ================\n");
     printf("  PASS: %d    FAIL: %d\n", pass, fail);

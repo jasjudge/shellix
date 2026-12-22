@@ -14,16 +14,22 @@
 #include "fs/poll.h"
 
 #define TIMER_ABSTIME_ (1 << 0)
+#define TFD_TIMER_CANCEL_ON_SET_ (1 << 1)
 
 static int clockid_to_real(uint_t clock, clockid_t *real) {
     switch (clock) {
         case CLOCK_REALTIME_:
         case CLOCK_REALTIME_COARSE_:
+        case CLOCK_REALTIME_ALARM_:
+        // TAI is REALTIME plus the TAI offset, which is 0 here, as on Linux
+        // until something sets it with adjtimex (and sys_adjtimex reports 0)
+        case CLOCK_TAI_:
             *real = CLOCK_REALTIME; break;
         case CLOCK_MONOTONIC_:
         case CLOCK_MONOTONIC_RAW_:
         case CLOCK_MONOTONIC_COARSE_:
         case CLOCK_BOOTTIME_:
+        case CLOCK_BOOTTIME_ALARM_:
             *real = CLOCK_MONOTONIC; break;
         default: return _EINVAL;
     }
@@ -849,6 +855,13 @@ static void timerfd_callback(struct fd *fd) {
 
 fd_t sys_timerfd_create(int_t clockid, int_t flags) {
     STRACE("timerfd_create(%d, %#x)", clockid, flags);
+    if (flags & ~(O_CLOEXEC_ | O_NONBLOCK_))
+        return _EINVAL;
+    // the clocks Linux's timerfd_create takes (not TAI, RAW or COARSE)
+    if (clockid != CLOCK_REALTIME_ && clockid != CLOCK_MONOTONIC_ &&
+            clockid != CLOCK_BOOTTIME_ && clockid != CLOCK_REALTIME_ALARM_ &&
+            clockid != CLOCK_BOOTTIME_ALARM_)
+        return _EINVAL;
     clockid_t real_clockid;
     if (clockid_to_real(clockid, &real_clockid)) return _EINVAL;
 
@@ -862,7 +875,11 @@ fd_t sys_timerfd_create(int_t clockid, int_t flags) {
 
 int_t sys_timerfd_settime(fd_t f, int_t flags, addr_t new_value_addr, addr_t old_value_addr) {
     STRACE("timerfd_settime(%d, %d, %#x, %#x)", f, flags, new_value_addr, old_value_addr);
-    if (flags & ~(TIMER_ABSTIME_))
+    // TFD_TIMER_CANCEL_ON_SET asks for ECANCELED when CLOCK_REALTIME is set.
+    // Programs can't set the clock here (clock_settime gives EPERM), so it's
+    // accepted and never triggers, which is what Linux does for a clock
+    // nobody sets
+    if (flags & ~(TIMER_ABSTIME_ | TFD_TIMER_CANCEL_ON_SET_))
         return _EINVAL;
     struct fd *fd = f_get(f);
     if (fd == NULL)
