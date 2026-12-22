@@ -657,8 +657,9 @@ static void proc_pid_fd_getname(struct proc_entry *entry, char *buf) {
     sprintf(buf, "%d", entry->fd);
 }
 
-// Returns the fd with a reference, or an error
-static struct fd *proc_pid_get_fd(struct proc_entry *entry) {
+// Returns the fd with a reference, or an error. If cloexec isn't NULL, it
+// gets whether the fd is closed on exec.
+static struct fd *proc_pid_get_fd(struct proc_entry *entry, bool *cloexec) {
     struct task *task = proc_get_task(entry);
     if (task == NULL)
         return ERR_PTR(_ESRCH);
@@ -672,15 +673,18 @@ static struct fd *proc_pid_get_fd(struct proc_entry *entry) {
     // closed the descriptor (return ENOENT, not a host crash).
     lock(&task->files->lock);
     struct fd *fd = fdtable_get(task->files, entry->fd);
-    if (fd != NULL)
+    if (fd != NULL) {
         fd = fd_retain(fd);
+        if (cloexec != NULL)
+            *cloexec = bit_test(entry->fd, task->files->cloexec);
+    }
     unlock(&task->files->lock);
     proc_put_task(task); // releases pids_lock
     return fd != NULL ? fd : ERR_PTR(_ENOENT);
 }
 
 static int proc_pid_fd_readlink(struct proc_entry *entry, char *buf) {
-    struct fd *fd = proc_pid_get_fd(entry);
+    struct fd *fd = proc_pid_get_fd(entry, NULL);
     if (IS_ERR(fd))
         return PTR_ERR(fd);
     int err = generic_getpath(fd, buf);
@@ -689,14 +693,23 @@ static int proc_pid_fd_readlink(struct proc_entry *entry, char *buf) {
 }
 
 static int proc_pid_fdinfo_show(struct proc_entry *entry, struct proc_data *buf) {
-    struct fd *fd = proc_pid_get_fd(entry);
+    bool cloexec = false;
+    struct fd *fd = proc_pid_get_fd(entry, &cloexec);
     if (IS_ERR(fd))
         return PTR_ERR(fd);
     // Don't use ops->lseek or fd->lock, this could be the fd that's being read
     off_t pos = fd->offset;
     if (S_ISREG(fd->type) && fd->ops->getflags == realfs_getflags)
         pos = lseek(fd->real_fd, 0, SEEK_CUR);
-    proc_printf(buf, "pos:\t%lld\nflags:\t0%o\n", (long long) (pos < 0 ? 0 : pos), fd_getflags(fd));
+    // Like Linux: every open on a 64-bit system has O_LARGEFILE, and the
+    // close-on-exec flag lives in the fd table, not in the open file
+    int flags = fd_getflags(fd);
+    if (flags < 0)
+        flags = fd->flags;
+    flags = (flags & ~O_CLOEXEC_) | O_LARGEFILE_;
+    if (cloexec)
+        flags |= O_CLOEXEC_;
+    proc_printf(buf, "pos:\t%lld\nflags:\t0%o\n", (long long) (pos < 0 ? 0 : pos), flags);
     fd_close(fd);
     return 0;
 }
