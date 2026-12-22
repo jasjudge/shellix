@@ -143,6 +143,7 @@ page_t pt_find_hole(struct mem *mem, pages_t size);
 
 // Reservation API is available for both x86 and ARM64 guests.
 struct mem_reservation *mem_find_reservation(struct mem *mem, page_t page);
+int pt_move(struct mem *mem, page_t from, page_t to, pages_t pages);
 void mem_remove_reservations(struct mem *mem, page_t start, pages_t pages);
 
 int pt_map_lazy(struct mem *mem, page_t start, pages_t pages, unsigned flags);

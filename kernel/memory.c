@@ -907,6 +907,52 @@ int pt_copy_on_write(struct mem *src, struct mem *dst, page_t start, page_t page
     return 0;
 }
 
+// Moves the pages [from, from + pages) to [to, to + pages) in the same mem,
+// keeping their memory, like Linux's move_page_tables: a file or shared
+// mapping stays the same mapping. Whatever was at to is unmapped first, and
+// from is left unmapped. The two ranges must not overlap.
+int pt_move(struct mem *mem, page_t from, page_t to, pages_t pages) {
+    pt_unmap_always(mem, to, pages);
+#if ANON_MMAP_LIMIT_PAGES > 0
+    long anon_moved = 0;
+#endif
+    for (pages_t i = 0; i < pages; i++) {
+        struct pt_entry *entry = mem_pt(mem, from + i);
+        if (entry == NULL) {
+            // a page reserved but not used yet moves as a reservation
+            struct mem_reservation *r = mem_find_reservation(mem, from + i);
+            if (r != NULL) {
+                pages_t run = r->start + r->pages - (from + i);
+                if (run > pages - i)
+                    run = pages - i;
+                int err = pt_map_lazy(mem, to + i, run, r->flags);
+                if (err < 0)
+                    return err;
+                i += run - 1;
+            }
+            continue;
+        }
+        entry->data->refcount++;
+        struct pt_entry *dst = mem_pt_new(mem, to + i);
+        dst->data = entry->data;
+        dst->offset = entry->offset;
+        // like a fork, the new place has no compiled code yet
+        dst->flags = entry->flags & ~P_CODE;
+        count_new_page(mem);
+#if ANON_MMAP_LIMIT_PAGES > 0
+        // pt_unmap_always below gives back the charge of the old page
+        if ((entry->flags & P_ANONYMOUS) && anon_page_is_charged(entry->flags))
+            anon_moved++;
+#endif
+    }
+#if ANON_MMAP_LIMIT_PAGES > 0
+    atomic_fetch_add(&anon_page_count, anon_moved);
+#endif
+    pt_unmap_always(mem, from, pages);
+    mem_changed(mem);
+    return 0;
+}
+
 static void mem_changed(struct mem *mem) {
     __atomic_add_fetch(&mem->mmu.changes, 1, __ATOMIC_SEQ_CST);
     mmu_tlbs_stale(&mem->mmu);

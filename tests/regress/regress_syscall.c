@@ -2502,6 +2502,84 @@ static void test_lock_deadlock_855(void) {
     unlink(path);
 }
 
+// mremap with MREMAP_FIXED moves a mapping to a chosen address (replacing what
+// was there), and MREMAP_DONTUNMAP moves it and leaves the old range mapped
+// but empty, as on Linux. Both gave EINVAL.
+static bool page_mapped(void *p) {
+    unsigned char v;
+    return mincore(p, 4096, &v) == 0;
+}
+
+static void test_mremap_fixed_855(void) {
+    const size_t pg = 4096;
+    int flags = MAP_PRIVATE | MAP_ANONYMOUS;
+    char *a = mmap(NULL, 3 * pg, PROT_READ | PROT_WRITE, flags, -1, 0);
+    char *b = mmap(NULL, 6 * pg, PROT_READ | PROT_WRITE, flags, -1, 0);
+    memset(a, 'a', 3 * pg);
+    memset(b, 'b', 6 * pg);
+    char *r = mremap(a, 3 * pg, 3 * pg, MREMAP_MAYMOVE | MREMAP_FIXED, b);
+    bool moved = r == b;
+    check(moved && b[0] == 'a' && b[3 * pg - 1] == 'a' && b[3 * pg] == 'b' && !page_mapped(a),
+            "MREMAP_FIXED moves the pages to the address asked for");
+    // b is now 3 moved pages, then 3 of its own; grow the moved ones back
+    // into a, where nothing is mapped now
+    r = moved ? mremap(b, 3 * pg, 5 * pg, MREMAP_MAYMOVE | MREMAP_FIXED, a) : MAP_FAILED;
+    bool grown = r == a;
+    check(grown && a[0] == 'a' && a[3 * pg - 1] == 'a' && a[3 * pg] == 0 && a[5 * pg - 1] == 0,
+            "MREMAP_FIXED that grows keeps the data and adds zero pages");
+    // (only unmap what this test mapped, whatever failed)
+    size_t a_len = grown ? 5 * pg : moved ? 0 : 3 * pg;
+    errno = 0;
+    check(mremap(b + 3 * pg, 3 * pg, 3 * pg, MREMAP_MAYMOVE | MREMAP_FIXED, b + 4 * pg) == MAP_FAILED && errno == EINVAL,
+            "MREMAP_FIXED onto an overlapping range gives EINVAL");
+    errno = 0;
+    check(mremap(b + 3 * pg, pg, pg, MREMAP_FIXED, b) == MAP_FAILED && errno == EINVAL,
+            "MREMAP_FIXED without MREMAP_MAYMOVE gives EINVAL");
+    errno = 0;
+    check(mremap(b + 3 * pg, pg, pg, MREMAP_MAYMOVE | MREMAP_FIXED, b + 1) == MAP_FAILED && errno == EINVAL,
+            "MREMAP_FIXED to an unaligned address gives EINVAL");
+    if (a_len)
+        munmap(a, a_len);
+    munmap(b, 6 * pg);
+
+    // a shared file mapping stays the same mapping when it moves
+    char path[] = "/tmp/regress_mremapXXXXXX";
+    int fd = mkstemp(path);
+    ftruncate(fd, 2 * pg);
+    char *f = mmap(NULL, 2 * pg, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    char *dest = mmap(NULL, 2 * pg, PROT_READ | PROT_WRITE, flags, -1, 0);
+    r = mremap(f, 2 * pg, 2 * pg, MREMAP_MAYMOVE | MREMAP_FIXED, dest);
+    char c = 0;
+    if (r == dest) {
+        dest[pg + 5] = 'S';
+        msync(dest, 2 * pg, MS_SYNC);
+        pread(fd, &c, 1, pg + 5);
+    }
+    check(r == dest && c == 'S', "a moved shared file mapping still writes to the file");
+    munmap(r == dest ? dest : f, 2 * pg);
+    close(fd);
+    unlink(path);
+
+    // DONTUNMAP: the data moves, the old range stays mapped and reads zero
+    char *d = mmap(NULL, 2 * pg, PROT_READ | PROT_WRITE, flags, -1, 0);
+    memset(d, 'd', 2 * pg);
+    r = mremap(d, 2 * pg, 2 * pg, MREMAP_MAYMOVE | MREMAP_DONTUNMAP, NULL);
+    check(r != MAP_FAILED && r != d && r[0] == 'd' && r[2 * pg - 1] == 'd' && page_mapped(d) && d[0] == 0 && d[2 * pg - 1] == 0,
+            "MREMAP_DONTUNMAP moves the data and leaves the old range empty");
+    if (r != MAP_FAILED) {
+        d[0] = 'x';
+        check(d[0] == 'x' && r[0] == 'd', "and both ranges can be used on their own");
+        munmap(r, 2 * pg);
+    }
+    errno = 0;
+    check(mremap(d, 2 * pg, 3 * pg, MREMAP_MAYMOVE | MREMAP_DONTUNMAP, NULL) == MAP_FAILED && errno == EINVAL,
+            "MREMAP_DONTUNMAP with a new size gives EINVAL");
+    munmap(d, 2 * pg);
+    errno = 0;
+    check(mremap(d, pg, pg, MREMAP_MAYMOVE | MREMAP_FIXED, d + 8 * pg) == MAP_FAILED && errno == EFAULT,
+            "moving a range that isn't mapped gives EFAULT");
+}
+
 // A signal to a process group reaches every member, not just the leader
 static void test_pgroup_854(void) {
     for (int mode = 0; mode < 2; mode++) {
@@ -2639,6 +2717,7 @@ int main(int argc, char **argv) {
     test_hangups_852();
     test_pgroup_854();
     test_prot_none_855();
+    test_mremap_fixed_855();
     test_rt_signal_order_855();
     test_proc_cmdline_fdinfo_855();
     test_tty_line_keys_855();
