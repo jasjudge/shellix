@@ -198,7 +198,9 @@ int do_umount(const char *point) {
     return mount_remove(mount);
 }
 
-// FIXME: this is shit
+// FIXME: matches flag as a prefix of a longer option ("ro" matches "rootfs"),
+// and doesn't step past a comma, so it loops forever when an option that
+// doesn't match is followed by another one
 bool mount_param_flag(const char *info, const char *flag) {
     while (*info != '\0') {
         if (strncmp(info, flag, strlen(flag)) == 0)

@@ -1,6 +1,5 @@
-// Hack to work around the idiotic way iOS handles suspending apps that have
-// listening sockets.
-// Basically the actual socket part of the file just gets freed, and the socket
+// Works around how iOS handles suspending apps that have listening sockets.
+// The socket part of the file just gets freed, and the socket
 // ceases to be a socket. Any attempt to do socket things with it will just
 // immediately fail, and anyone blocked on accept will never wake up.
 // Solution: keep track of all the listening sockets, and the threads that are

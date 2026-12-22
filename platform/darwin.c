@@ -17,9 +17,9 @@ static host_t cached_host_self(void) {
 
 struct cpu_usage get_cpu_usage(void) {
     host_cpu_load_info_data_t load;
-    mach_msg_type_number_t fuck = HOST_CPU_LOAD_INFO_COUNT;
+    mach_msg_type_number_t count = HOST_CPU_LOAD_INFO_COUNT;
     struct cpu_usage usage = {};
-    if (host_statistics(cached_host_self(), HOST_CPU_LOAD_INFO, (host_info_t) &load, &fuck) != KERN_SUCCESS)
+    if (host_statistics(cached_host_self(), HOST_CPU_LOAD_INFO, (host_info_t) &load, &count) != KERN_SUCCESS)
         return usage;
     usage.user_ticks = load.cpu_ticks[CPU_STATE_USER];
     usage.system_ticks = load.cpu_ticks[CPU_STATE_SYSTEM];
@@ -54,12 +54,12 @@ struct mem_usage get_mem_usage() {
     static bool have_last_good = false;
 
     host_basic_info_data_t basic = {};
-    mach_msg_type_number_t fuck = HOST_BASIC_INFO_COUNT;
-    kern_return_t status = host_info(cached_host_self(), HOST_BASIC_INFO, (host_info_t) &basic, &fuck);
+    mach_msg_type_number_t count = HOST_BASIC_INFO_COUNT;
+    kern_return_t status = host_info(cached_host_self(), HOST_BASIC_INFO, (host_info_t) &basic, &count);
     vm_statistics64_data_t vm = {};
     if (status == KERN_SUCCESS) {
-        fuck = HOST_VM_INFO64_COUNT;
-        status = host_statistics64(cached_host_self(), HOST_VM_INFO64, (host_info_t) &vm, &fuck);
+        count = HOST_VM_INFO64_COUNT;
+        status = host_statistics64(cached_host_self(), HOST_VM_INFO64, (host_info_t) &vm, &count);
     }
     if (status != KERN_SUCCESS) {
         printk("WARNING: get_mem_usage: host_info/host_statistics64 failed (kr=%d), using fallback\n", status);

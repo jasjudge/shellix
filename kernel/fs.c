@@ -846,7 +846,7 @@ static int fd_ioctl(struct fd *fd, dword_t cmd, addr_t arg) {
     if (size == 0)
         return fd->ops->ioctl(fd, cmd, (void *) (long) arg);
 
-    // praying that this won't break
+    // a stack buffer: ioctl_size gives small, fixed sizes
     char buf[size];
     if (user_read(arg, buf, size))
         return _EFAULT;

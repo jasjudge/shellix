@@ -635,8 +635,8 @@ int poll_wait(struct poll *poll_, poll_callback_t callback, void *context, struc
         last_n = err < 4 ? err : 4;
         memcpy(last_events, e, sizeof(e[0]) * last_n);
 
-        char fuck;
-        if (read(poll_->notify_pipe[0], &fuck, 1) < 0 && errno != EAGAIN) {
+        char wakeup_byte;
+        if (read(poll_->notify_pipe[0], &wakeup_byte, 1) < 0 && errno != EAGAIN) {
             res = errno_map();
             break;
         }

@@ -270,7 +270,7 @@
     [self.sessionTerminal destroy];
     // On iOS 13, there are multiple windows, so just close this one.
     if (@available(iOS 13, *)) {
-        // On iPhone, destroying scenes will fail, but the error doesn't actually go to the error handler, which is really stupid. Apple doesn't fix bugs, so I'm forced to just add a check here.
+        // On iPhone, destroying scenes fails, but the error isn't passed to the error handler, so check the device type here instead.
         // This includes iPhone Duo, even though it supports multiple windows.
         if (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad && self.sceneSession != nil) {
             [UIApplication.sharedApplication requestSceneSessionDestruction:self.sceneSession options:nil errorHandler:^(NSError *error) {

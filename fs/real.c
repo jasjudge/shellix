@@ -430,7 +430,7 @@ static int realfs_poll_host(struct fd *fd) {
         return 0;
 
 #if defined(__APPLE__)
-    // this is the "WTF is apple smoking" section
+    // workarounds for how Darwin's poll reports events
 
     // https://github.com/apple/darwin-xnu/blob/a449c6a3b8014d9406c2ddbdc81795da24aa7443/bsd/kern/sys_generic.c#L1856
     if (p.revents & POLLHUP) {
@@ -439,14 +439,14 @@ static int realfs_poll_host(struct fd *fd) {
         else
             p.revents |= POLLOUT;
     }
-    // apparently you can sometimes get POLLPRI on a pipe??? please ignore how much of a mess this condition is
+    // Darwin can report POLLPRI on a pipe, which Linux never does
     if (is_adhoc_fd(fd) && S_ISFIFO(fd->stat.mode))
         p.revents &= ~POLLPRI;
 
     if (p.revents & POLLNVAL) {
         printk("pollnval %d flags %d events %d revents %d\n", fd->real_fd, flags, p.events, p.revents);
-        // Seriously, fuck Darwin. I just want to poll on POLLIN|POLLOUT|POLLPRI.
-        // But if there's almost any kind of error, you just get POLLNVAL back,
+        // Darwin returns only POLLNVAL when polling for POLLIN|POLLOUT|POLLPRI
+        // fails: if there's almost any kind of error, you just get POLLNVAL back,
         // and no information about the bits that are in fact set. So ask for each
         // separately and ignore a POLLNVAL.
         // This is no longer atomic but I don't really know what to do about that.

@@ -333,7 +333,7 @@ static NSString *TrimmedName(UITextField *field) {
     progressVC.title = [NSString stringWithFormat:@"Exporting %@", self.rootName];
     [self presentViewController:progressVC animated:YES completion:nil];
 
-    // witness the callback hell
+    // export on a background queue, then report back on the main queue
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSError *err;
         BOOL success = [Roots.instance exportRootNamed:self.rootName toArchive:self.exportURL error:&err progressReporter:progressVC];
@@ -376,8 +376,8 @@ static NSString *TrimmedName(UITextField *field) {
 - (void)deleteFilesystem {
     if (self.isDefaultRoot)
         return;
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Really delete?"
-                                                                   message:@"I can't be bothered to implement any undo or regret UI so this is irreversable."
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"Delete %@?", self.rootName]
+                                                                   message:@"All files, installed programs, and SSH keys in this filesystem will be permanently deleted. This can't be undone."
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
     [alert addAction:[UIAlertAction actionWithTitle:@"Delete" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {

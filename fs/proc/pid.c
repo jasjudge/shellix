@@ -107,7 +107,7 @@ static int stat_show(struct proc_entry *entry, struct proc_data *buf, bool threa
     proc_printf(buf, "%ld ", (long) resident_pages); // rss, in pages
     proc_printf(buf, "%lu ", (unsigned long) RLIM_INFINITY_); // rss limit
 
-    // bunch of shit that can only be accessed by a debugger
+    // fields that are only meaningful to a debugger
     proc_printf(buf, "%lu ", 0l); // startcode
     proc_printf(buf, "%lu ", 0l); // endcode
     proc_printf(buf, "%lu ", task->mm ? task->mm->stack_start : 0);
@@ -127,7 +127,7 @@ static int stat_show(struct proc_entry *entry, struct proc_data *buf, bool threa
     proc_printf(buf, "%lu ", (unsigned long) ignored);
     proc_printf(buf, "%lu ", (unsigned long) caught);
 
-    proc_printf(buf, "%lu ", 0l); // wchan (wtf)
+    proc_printf(buf, "%lu ", 0l); // wchan (not tracked)
     proc_printf(buf, "%lu ", 0l); // nswap
     proc_printf(buf, "%lu ", 0l); // cnswap
     proc_printf(buf, "%d ", task->exit_signal);

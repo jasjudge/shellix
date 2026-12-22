@@ -37,7 +37,7 @@ int main(int argc, const char *argv[]) {
     else if (cmd == cmd_export)
         func = fakefs_export;
     if (!(*func)(argv[1], argv[2], &err, (struct progress) {})) {
-        fprintf(stderr, "error!!1! %d %d %s\n", err.line, err.type, err.message);
+        fprintf(stderr, "error: line %d, type %d: %s\n", err.line, err.type, err.message);
         return 1;
     }
 }

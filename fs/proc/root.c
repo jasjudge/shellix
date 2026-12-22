@@ -140,7 +140,7 @@ static int proc_show_meminfo(struct proc_entry *UNUSED(entry), struct proc_data 
     show_kb(buf, "MemFree:        ", usage.free);
     show_kb(buf, "MemAvailable:   ", available);
     show_kb(buf, "MemShared:      ", 0);
-    // a bunch of crap busybox top needs to see or else it gets stack garbage
+    // fields busybox top reads; without them it reads uninitialized values
     show_kb(buf, "Shmem:          ", 0);
     show_kb(buf, "Buffers:        ", 0);
     show_kb(buf, "Cached:         ", 0);

@@ -83,7 +83,7 @@
     and x8, x22, #0x1f
     str _tmp, [x11, x8, lsl #3]
     gret
-    read_bullshit 64, load64_reg_fast_1
+    read_slow_path 64, load64_reg_fast_1
 
 .gadget load32_reg_fast
     ldr x22, [_pc]
@@ -103,7 +103,7 @@
     and x8, x22, #0x1f
     str x0, [x11, x8, lsl #3]
     gret
-    read_bullshit 32, load32_reg_fast_1
+    read_slow_path 32, load32_reg_fast_1
 
 // LDUR Wd, [Xn, #imm9] — unscaled, signed 9-bit offset. Fused load 1/2/4/8 bytes.
 // Condition: rn != 31, rt != 31.
@@ -123,7 +123,7 @@
     and x8, x22, #0x1f
     str x0, [x11, x8, lsl #3]
     gret
-    read_bullshit 8, load8_imm_signed_fast_1
+    read_slow_path 8, load8_imm_signed_fast_1
 
 .gadget load16_imm_signed_fast
     ldr x22, [_pc]
@@ -140,7 +140,7 @@
     and x8, x22, #0x1f
     str x0, [x11, x8, lsl #3]
     gret
-    read_bullshit 16, load16_imm_signed_fast_1
+    read_slow_path 16, load16_imm_signed_fast_1
 
 .gadget load32_imm_signed_fast
     ldr x22, [_pc]
@@ -157,7 +157,7 @@
     and x8, x22, #0x1f
     str x0, [x11, x8, lsl #3]
     gret
-    read_bullshit 32, load32_imm_signed_fast_1
+    read_slow_path 32, load32_imm_signed_fast_1
 
 .gadget load64_imm_signed_fast
     ldr x22, [_pc]
@@ -174,7 +174,7 @@
     and x8, x22, #0x1f
     str _tmp, [x11, x8, lsl #3]
     gret
-    read_bullshit 64, load64_imm_signed_fast_1
+    read_slow_path 64, load64_imm_signed_fast_1
 
 // STUR variants
 .gadget store8_imm_signed_fast
@@ -194,7 +194,7 @@
     write_done 8, store8_imm_signed_fast_1
     mov _addr, x24
     gret
-    write_bullshit 8, store8_imm_signed_fast_1
+    write_slow_path 8, store8_imm_signed_fast_1
 
 .gadget store16_imm_signed_fast
     ldr x22, [_pc]
@@ -213,7 +213,7 @@
     write_done 16, store16_imm_signed_fast_1
     mov _addr, x24
     gret
-    write_bullshit 16, store16_imm_signed_fast_1
+    write_slow_path 16, store16_imm_signed_fast_1
 
 .gadget store32_imm_signed_fast
     ldr x22, [_pc]
@@ -232,7 +232,7 @@
     write_done 32, store32_imm_signed_fast_1
     mov _addr, x24
     gret
-    write_bullshit 32, store32_imm_signed_fast_1
+    write_slow_path 32, store32_imm_signed_fast_1
 
 .gadget store64_imm_signed_fast
     ldr x22, [_pc]
@@ -251,7 +251,7 @@
     write_done 64, store64_imm_signed_fast_1
     mov _addr, x24
     gret
-    write_bullshit 64, store64_imm_signed_fast_1
+    write_slow_path 64, store64_imm_signed_fast_1
 
 // Calculate address for PC-relative literal loads
 // Code stream: [gadget addr][64-bit target address]
@@ -341,7 +341,7 @@
     ldr _tmp, [_addr]
     mov _addr, x24
     gret
-    read_bullshit 64, load64_1
+    read_slow_path 64, load64_1
 
 // LDR Wn, [addr] - 32-bit load (inline TLB)
 .gadget load32
@@ -350,7 +350,7 @@
     ldr w0, [_addr]
     mov _addr, x24
     gret
-    read_bullshit 32, load32_1
+    read_slow_path 32, load32_1
 
 // LDRH Wn, [addr] - 16-bit load (inline TLB)
 .gadget load16
@@ -359,7 +359,7 @@
     ldrh w0, [_addr]
     mov _addr, x24
     gret
-    read_bullshit 16, load16_1
+    read_slow_path 16, load16_1
 
 // LDRB Wn, [addr] - 8-bit load (inline TLB)
 .gadget load8
@@ -368,7 +368,7 @@
     ldrb w0, [_addr]
     mov _addr, x24
     gret
-    read_bullshit 8, load8_1
+    read_slow_path 8, load8_1
 
 // LDRSW Xn, [addr] - 32-bit load with sign-extend to 64 (inline TLB)
 .gadget load32_sx
@@ -377,7 +377,7 @@
     ldrsw _tmp, [_addr]
     mov _addr, x24
     gret
-    read_bullshit 32, load32_sx_1
+    read_slow_path 32, load32_sx_1
 
 // LDRSH Wn, [addr] - 16-bit load with sign-extend to 32 (inline TLB)
 .gadget load16_sx32
@@ -386,7 +386,7 @@
     ldrsh w0, [_addr]
     mov _addr, x24
     gret
-    read_bullshit 16, load16_sx32_1
+    read_slow_path 16, load16_sx32_1
 
 // LDRSH Xn, [addr] - 16-bit load with sign-extend to 64 (inline TLB)
 .gadget load16_sx64
@@ -395,7 +395,7 @@
     ldrsh _tmp, [_addr]
     mov _addr, x24
     gret
-    read_bullshit 16, load16_sx64_1
+    read_slow_path 16, load16_sx64_1
 
 // LDRSB Wn, [addr] - 8-bit load with sign-extend to 32 (inline TLB)
 .gadget load8_sx32
@@ -404,7 +404,7 @@
     ldrsb w0, [_addr]
     mov _addr, x24
     gret
-    read_bullshit 8, load8_sx32_1
+    read_slow_path 8, load8_sx32_1
 
 // LDRSB Xn, [addr] - 8-bit load with sign-extend to 64 (inline TLB)
 .gadget load8_sx64
@@ -413,7 +413,7 @@
     ldrsb _tmp, [_addr]
     mov _addr, x24
     gret
-    read_bullshit 8, load8_sx64_1
+    read_slow_path 8, load8_sx64_1
 
 /*
  * Store gadgets with inline TLB lookup
@@ -430,7 +430,7 @@
     write_done 64, store64_1
     mov _addr, x24
     gret
-    write_bullshit 64, store64_1
+    write_slow_path 64, store64_1
 
 // STR Wn, [addr] - 32-bit store (inline TLB)
 .gadget store32
@@ -441,7 +441,7 @@
     write_done 32, store32_1
     mov _addr, x24
     gret
-    write_bullshit 32, store32_1
+    write_slow_path 32, store32_1
 
 // STRH Wn, [addr] - 16-bit store (inline TLB)
 .gadget store16
@@ -452,7 +452,7 @@
     write_done 16, store16_1
     mov _addr, x24
     gret
-    write_bullshit 16, store16_1
+    write_slow_path 16, store16_1
 
 // STRB Wn, [addr] - 8-bit store (inline TLB)
 .gadget store8
@@ -463,7 +463,7 @@
     write_done 8, store8_1
     mov _addr, x24
     gret
-    write_bullshit 8, store8_1
+    write_slow_path 8, store8_1
 
 /*
  * Fused load/store gadgets for unsigned-offset addressing
@@ -508,7 +508,7 @@
     str _tmp, [x11, x8, lsl #3]
 3:  mov _addr, x24
     gret
-    read_bullshit 64, load64_imm_1
+    read_slow_path 64, load64_imm_1
 
 // LDR Wd, [Xn, #imm] - fused 32-bit load with unsigned offset
 .gadget load32_imm
@@ -534,7 +534,7 @@
     str x0, [x11, x8, lsl #3]   // zero-extended 32→64
 3:  mov _addr, x24
     gret
-    read_bullshit 32, load32_imm_1
+    read_slow_path 32, load32_imm_1
 
 // LDRH Wd, [Xn, #imm] - fused 16-bit load with unsigned offset
 .gadget load16_imm
@@ -560,7 +560,7 @@
     str x0, [x11, x8, lsl #3]   // zero-extended 16→64
 3:  mov _addr, x24
     gret
-    read_bullshit 16, load16_imm_1
+    read_slow_path 16, load16_imm_1
 
 // LDRB Wd, [Xn, #imm] - fused 8-bit load with unsigned offset
 .gadget load8_imm
@@ -586,7 +586,7 @@
     str x0, [x11, x8, lsl #3]   // zero-extended 8→64
 3:  mov _addr, x24
     gret
-    read_bullshit 8, load8_imm_1
+    read_slow_path 8, load8_imm_1
 
 // LDRSW Xd, [Xn, #imm] - fused 32-bit sign-extending load with unsigned offset
 .gadget load32_sx_imm
@@ -612,7 +612,7 @@
     str _tmp, [x11, x8, lsl #3]
 3:  mov _addr, x24
     gret
-    read_bullshit 32, load32_sx_imm_1
+    read_slow_path 32, load32_sx_imm_1
 
 // STR Xt, [Xn, #imm] - fused 64-bit store with unsigned offset
 .gadget store64_imm
@@ -640,7 +640,7 @@
     write_done 64, store64_imm_1
     mov _addr, x24
     gret
-    write_bullshit 64, store64_imm_1
+    write_slow_path 64, store64_imm_1
 
 // STR Wt, [Xn, #imm] - fused 32-bit store with unsigned offset
 .gadget store32_imm
@@ -668,7 +668,7 @@
     write_done 32, store32_imm_1
     mov _addr, x24
     gret
-    write_bullshit 32, store32_imm_1
+    write_slow_path 32, store32_imm_1
 
 // STRH Wt, [Xn, #imm] - fused 16-bit store with unsigned offset
 .gadget store16_imm
@@ -696,7 +696,7 @@
     write_done 16, store16_imm_1
     mov _addr, x24
     gret
-    write_bullshit 16, store16_imm_1
+    write_slow_path 16, store16_imm_1
 
 // STRB Wt, [Xn, #imm] - fused 8-bit store with unsigned offset
 .gadget store8_imm
@@ -724,7 +724,7 @@
     write_done 8, store8_imm_1
     mov _addr, x24
     gret
-    write_bullshit 8, store8_imm_1
+    write_slow_path 8, store8_imm_1
 
 /*
  * Fast-path fused load/store gadgets (no SP/XZR checks)
@@ -750,7 +750,7 @@
     and x8, x22, #0x1f          // rd (guaranteed != 31)
     str _tmp, [x11, x8, lsl #3] // x11 survives read_prep
     gret
-    read_bullshit 64, load64_imm_fast_1
+    read_slow_path 64, load64_imm_fast_1
 
 // LDR Wd, [Xn, #imm] - fast path (rn!=31, rd!=31)
 .gadget load32_imm_fast
@@ -768,7 +768,7 @@
     and x8, x22, #0x1f
     str x0, [x11, x8, lsl #3]   // x11 survives read_prep
     gret
-    read_bullshit 32, load32_imm_fast_1
+    read_slow_path 32, load32_imm_fast_1
 
 // STR Xt, [Xn, #imm] - fast path (rn!=31, rt!=31)
 .gadget store64_imm_fast
@@ -787,7 +787,7 @@
     str x23, [_addr]
     write_done 64, store64_imm_fast_1
     gret
-    write_bullshit 64, store64_imm_fast_1
+    write_slow_path 64, store64_imm_fast_1
 
 // STR Wt, [Xn, #imm] - fast path (rn!=31, rt!=31)
 .gadget store32_imm_fast
@@ -806,7 +806,7 @@
     str w23, [_addr]
     write_done 32, store32_imm_fast_1
     gret
-    write_bullshit 32, store32_imm_fast_1
+    write_slow_path 32, store32_imm_fast_1
 
 // LDRH Wd, [Xn, #imm] - fast path (rn!=31, rd!=31)
 .gadget load16_imm_fast
@@ -824,7 +824,7 @@
     and x8, x22, #0x1f          // rd (guaranteed != 31)
     str x0, [x11, x8, lsl #3]   // x11 survives read_prep
     gret
-    read_bullshit 16, load16_imm_fast_1
+    read_slow_path 16, load16_imm_fast_1
 
 // LDRB Wd, [Xn, #imm] - fast path (rn!=31, rd!=31)
 .gadget load8_imm_fast
@@ -842,7 +842,7 @@
     and x8, x22, #0x1f
     str x0, [x11, x8, lsl #3]   // x11 survives read_prep
     gret
-    read_bullshit 8, load8_imm_fast_1
+    read_slow_path 8, load8_imm_fast_1
 
 // STRH Wt, [Xn, #imm] - fast path (rn!=31, rt!=31)
 .gadget store16_imm_fast
@@ -861,7 +861,7 @@
     strh w23, [_addr]
     write_done 16, store16_imm_fast_1
     gret
-    write_bullshit 16, store16_imm_fast_1
+    write_slow_path 16, store16_imm_fast_1
 
 // STRB Wt, [Xn, #imm] - fast path (rn!=31, rt!=31)
 .gadget store8_imm_fast
@@ -880,7 +880,7 @@
     strb w23, [_addr]
     write_done 8, store8_imm_fast_1
     gret
-    write_bullshit 8, store8_imm_fast_1
+    write_slow_path 8, store8_imm_fast_1
 
 /*
  * SP-relative fused load/store gadgets
@@ -906,7 +906,7 @@
     and x8, x22, #0x1f          // rd (guaranteed != 31)
     str _tmp, [x11, x8, lsl #3]
     gret
-    read_bullshit 64, load64_sp_imm_1
+    read_slow_path 64, load64_sp_imm_1
 
 // LDR Wd, [SP, #imm] - SP-relative 32-bit load (rd!=31)
 .gadget load32_sp_imm
@@ -923,7 +923,7 @@
     and x8, x22, #0x1f
     str x0, [x11, x8, lsl #3]   // zero-extended 32→64
     gret
-    read_bullshit 32, load32_sp_imm_1
+    read_slow_path 32, load32_sp_imm_1
 
 // STR Xt, [SP, #imm] - SP-relative 64-bit store (rt!=31)
 .gadget store64_sp_imm
@@ -941,7 +941,7 @@
     str x23, [_addr]
     write_done 64, store64_sp_imm_1
     gret
-    write_bullshit 64, store64_sp_imm_1
+    write_slow_path 64, store64_sp_imm_1
 
 // STR Wt, [SP, #imm] - SP-relative 32-bit store (rt!=31)
 .gadget store32_sp_imm
@@ -959,7 +959,7 @@
     str w23, [_addr]
     write_done 32, store32_sp_imm_1
     gret
-    write_bullshit 32, store32_sp_imm_1
+    write_slow_path 32, store32_sp_imm_1
 
 /*
  * Fused register-offset load/store gadgets
@@ -1014,7 +1014,7 @@
     str _tmp, [x11, x8, lsl #3]
 5:  mov _addr, x24
     gret
-    read_bullshit 32, load32_sx_reg_1
+    read_slow_path 32, load32_sx_reg_1
 
 // LDR Xd, [Xn, Xm{, LSL #shift}] - fused 64-bit load, register offset
 .gadget load64_reg
@@ -1047,7 +1047,7 @@
     str _tmp, [x11, x8, lsl #3]
 5:  mov _addr, x24
     gret
-    read_bullshit 64, load64_reg_1
+    read_slow_path 64, load64_reg_1
 
 // LDR Wd, [Xn, Xm{, LSL #shift}] - fused 32-bit load, register offset
 .gadget load32_reg
@@ -1080,7 +1080,7 @@
     str x0, [x11, x8, lsl #3]   // zero-extended 32→64
 5:  mov _addr, x24
     gret
-    read_bullshit 32, load32_reg_1
+    read_slow_path 32, load32_reg_1
 
 // LDRH Wd, [Xn, Xm{, LSL #shift}] - fused 16-bit load, register offset
 .gadget load16_reg
@@ -1113,7 +1113,7 @@
     str x0, [x11, x8, lsl #3]
 5:  mov _addr, x24
     gret
-    read_bullshit 16, load16_reg_1
+    read_slow_path 16, load16_reg_1
 
 // LDRB Wd, [Xn, Xm{, LSL #shift}] - fused 8-bit load, register offset
 .gadget load8_reg
@@ -1146,7 +1146,7 @@
     str x0, [x11, x8, lsl #3]
 5:  mov _addr, x24
     gret
-    read_bullshit 8, load8_reg_1
+    read_slow_path 8, load8_reg_1
 
 // STR Xt, [Xn, Xm{, LSL #shift}] - fused 64-bit store, register offset
 .gadget store64_reg
@@ -1181,7 +1181,7 @@
     write_done 64, store64_reg_1
     mov _addr, x24
     gret
-    write_bullshit 64, store64_reg_1
+    write_slow_path 64, store64_reg_1
 
 // STR Wt, [Xn, Xm{, LSL #shift}] - fused 32-bit store, register offset
 .gadget store32_reg
@@ -1216,7 +1216,7 @@
     write_done 32, store32_reg_1
     mov _addr, x24
     gret
-    write_bullshit 32, store32_reg_1
+    write_slow_path 32, store32_reg_1
 
 // STRH Wt, [Xn, Xm{, LSL #shift}] - fused 16-bit store, register offset
 .gadget store16_reg
@@ -1251,7 +1251,7 @@
     write_done 16, store16_reg_1
     mov _addr, x24
     gret
-    write_bullshit 16, store16_reg_1
+    write_slow_path 16, store16_reg_1
 
 // STRB Wt, [Xn, Xm{, LSL #shift}] - fused 8-bit store, register offset
 .gadget store8_reg
@@ -1286,7 +1286,7 @@
     write_done 8, store8_reg_1
     mov _addr, x24
     gret
-    write_bullshit 8, store8_reg_1
+    write_slow_path 8, store8_reg_1
 
 /*
  * Atomic memory operations (LSE)
@@ -1527,7 +1527,7 @@ atomic_cas_segfault:
     str x25, [x10, x9, lsl #3]
 2:  mov _addr, x24
     gret
-    read_bullshit 128, ldp64_1
+    read_slow_path 128, ldp64_1
 
 // LDP Wn, Wm, [addr] - 32-bit load pair (inline TLB)
 .gadget ldp32
@@ -1548,7 +1548,7 @@ atomic_cas_segfault:
     str x25, [x10, x9, lsl #3]
 2:  mov _addr, x24
     gret
-    read_bullshit 64, ldp32_1
+    read_slow_path 64, ldp32_1
 
 // STP Xn, Xm, [addr] - 64-bit store pair (inline TLB)
 .gadget stp64
@@ -1573,7 +1573,7 @@ atomic_cas_segfault:
     write_done 128, stp64_1
     mov _addr, x24
     gret
-    write_bullshit 128, stp64_1
+    write_slow_path 128, stp64_1
 
 // STP Wn, Wm, [addr] - 32-bit store pair (inline TLB)
 .gadget stp32
@@ -1597,7 +1597,7 @@ atomic_cas_segfault:
     write_done 64, stp32_1
     mov _addr, x24
     gret
-    write_bullshit 64, stp32_1
+    write_slow_path 64, stp32_1
 
 /*
  * Fused LDP/STP with signed-offset addressing (mode==2)
@@ -1637,7 +1637,7 @@ atomic_cas_segfault:
     str x23, [x11, x8, lsl #3]     // x11 survives read_prep
     str x25, [x11, x9, lsl #3]
     gret
-    read_bullshit 128, ldp64_imm_fast_1
+    read_slow_path 128, ldp64_imm_fast_1
 
 // Fast-path STP Xt, Xt2, [Xn, #imm] (rn!=31, rt!=31, rt2!=31)
 .gadget stp64_imm_fast
@@ -1660,7 +1660,7 @@ atomic_cas_segfault:
     str x25, [_addr, #8]
     write_done 128, stp64_imm_fast_1
     gret
-    write_bullshit 128, stp64_imm_fast_1
+    write_slow_path 128, stp64_imm_fast_1
 
 /*
  * Pre/post-indexed LDP/STP fast paths with writeback fused into the same
@@ -1679,12 +1679,12 @@ atomic_cas_segfault:
  *
  *   x22 = packed param (preserved across read_prep/write_prep — caller-saved
  *         normally, but read_prep/write_prep don't call C unless we hit the
- *         bullshit path. callee-saved inside the gadget body is x19-x28).
+ *         slow path. callee-saved inside the gadget body is x19-x28).
  *   x11 = &cpu->x[0]        — clobbered by read_prep (uses x8-x10), so we
  *         re-form `add x11, _cpu, #CPU_x0` after the prep.
  *   x23, x25 = loaded values (callee-saved per asbestos gadget convention).
  *   x24 = saved guest addr (used by crosspage path; do not reuse).
- *   x26 = new base value (callee-saved); survives any C-call from bullshit path.
+ *   x26 = new base value (callee-saved); survives any C-call from the slow path.
  */
 
 /*
@@ -1718,7 +1718,7 @@ atomic_cas_segfault:
     ubfx x9, x22, #8, #5            // rn
     str x26, [x11, x9, lsl #3]      // writeback
     gret
-    read_bullshit 64, ldr64_imm_preidx_fast_1
+    read_slow_path 64, ldr64_imm_preidx_fast_1
 
 // LDR Xt, [Xn], #imm — post-indexed
 .gadget ldr64_imm_postidx_fast
@@ -1739,7 +1739,7 @@ atomic_cas_segfault:
     ubfx x9, x22, #8, #5
     str x26, [x11, x9, lsl #3]
     gret
-    read_bullshit 64, ldr64_imm_postidx_fast_1
+    read_slow_path 64, ldr64_imm_postidx_fast_1
 
 // LDR Wt, [Xn, #imm]! — pre-indexed, 32-bit
 .gadget ldr32_imm_preidx_fast
@@ -1760,7 +1760,7 @@ atomic_cas_segfault:
     ubfx x9, x22, #8, #5
     str x26, [x11, x9, lsl #3]
     gret
-    read_bullshit 32, ldr32_imm_preidx_fast_1
+    read_slow_path 32, ldr32_imm_preidx_fast_1
 
 .gadget ldr32_imm_postidx_fast
     ldr x22, [_pc]
@@ -1780,7 +1780,7 @@ atomic_cas_segfault:
     ubfx x9, x22, #8, #5
     str x26, [x11, x9, lsl #3]
     gret
-    read_bullshit 32, ldr32_imm_postidx_fast_1
+    read_slow_path 32, ldr32_imm_postidx_fast_1
 
 // STR Xt, [Xn, #imm]! — pre-indexed
 .gadget str64_imm_preidx_fast
@@ -1802,7 +1802,7 @@ atomic_cas_segfault:
     ubfx x9, x22, #8, #5
     str x26, [x11, x9, lsl #3]      // writeback
     gret
-    write_bullshit 64, str64_imm_preidx_fast_1
+    write_slow_path 64, str64_imm_preidx_fast_1
 
 .gadget str64_imm_postidx_fast
     ldr x22, [_pc]
@@ -1823,7 +1823,7 @@ atomic_cas_segfault:
     ubfx x9, x22, #8, #5
     str x26, [x11, x9, lsl #3]
     gret
-    write_bullshit 64, str64_imm_postidx_fast_1
+    write_slow_path 64, str64_imm_postidx_fast_1
 
 .gadget str32_imm_preidx_fast
     ldr x22, [_pc]
@@ -1844,7 +1844,7 @@ atomic_cas_segfault:
     ubfx x9, x22, #8, #5
     str x26, [x11, x9, lsl #3]
     gret
-    write_bullshit 32, str32_imm_preidx_fast_1
+    write_slow_path 32, str32_imm_preidx_fast_1
 
 .gadget str32_imm_postidx_fast
     ldr x22, [_pc]
@@ -1865,7 +1865,7 @@ atomic_cas_segfault:
     ubfx x9, x22, #8, #5
     str x26, [x11, x9, lsl #3]
     gret
-    write_bullshit 32, str32_imm_postidx_fast_1
+    write_slow_path 32, str32_imm_postidx_fast_1
 
 /*
  * STR XZR variants — rt=31 means store zero. Skips the load-from-cpu-state
@@ -1890,7 +1890,7 @@ atomic_cas_segfault:
     ubfx x9, x22, #8, #5
     str x26, [x11, x9, lsl #3]
     gret
-    write_bullshit 64, str64_xzr_imm_preidx_fast_1
+    write_slow_path 64, str64_xzr_imm_preidx_fast_1
 
 .gadget str64_xzr_imm_postidx_fast
     ldr x22, [_pc]
@@ -1909,7 +1909,7 @@ atomic_cas_segfault:
     ubfx x9, x22, #8, #5
     str x26, [x11, x9, lsl #3]
     gret
-    write_bullshit 64, str64_xzr_imm_postidx_fast_1
+    write_slow_path 64, str64_xzr_imm_postidx_fast_1
 
 .gadget str32_xzr_imm_preidx_fast
     ldr x22, [_pc]
@@ -1928,7 +1928,7 @@ atomic_cas_segfault:
     ubfx x9, x22, #8, #5
     str x26, [x11, x9, lsl #3]
     gret
-    write_bullshit 32, str32_xzr_imm_preidx_fast_1
+    write_slow_path 32, str32_xzr_imm_preidx_fast_1
 
 .gadget str32_xzr_imm_postidx_fast
     ldr x22, [_pc]
@@ -1947,7 +1947,7 @@ atomic_cas_segfault:
     ubfx x9, x22, #8, #5
     str x26, [x11, x9, lsl #3]
     gret
-    write_bullshit 32, str32_xzr_imm_postidx_fast_1
+    write_slow_path 32, str32_xzr_imm_postidx_fast_1
 
 /*
  * SP-base variants: rn == 31 (i.e. SP). Used for function prologue/epilogue
@@ -1974,7 +1974,7 @@ atomic_cas_segfault:
     str x25, [x11, x8, lsl #3]
     str x26, [_cpu, #CPU_sp]
     gret
-    read_bullshit 128, ldp64_imm_preidx_sp_1
+    read_slow_path 128, ldp64_imm_preidx_sp_1
 
 // LDP Xt, Xt2, [SP], #imm — post-indexed, SP base
 .gadget ldp64_imm_postidx_sp
@@ -1995,7 +1995,7 @@ atomic_cas_segfault:
     str x25, [x11, x8, lsl #3]
     str x26, [_cpu, #CPU_sp]
     gret
-    read_bullshit 128, ldp64_imm_postidx_sp_1
+    read_slow_path 128, ldp64_imm_postidx_sp_1
 
 // STP Xt, Xt2, [SP, #imm]! — pre-indexed, SP base.
 // rt, rt2 may be 31 (XZR) — must zero-store in that case.
@@ -2026,7 +2026,7 @@ atomic_cas_segfault:
     write_done 128, stp64_imm_preidx_sp_1
     str x26, [_cpu, #CPU_sp]
     gret
-    write_bullshit 128, stp64_imm_preidx_sp_1
+    write_slow_path 128, stp64_imm_preidx_sp_1
 
 // STP Xt, Xt2, [SP], #imm — post-indexed, SP base.
 .gadget stp64_imm_postidx_sp
@@ -2056,7 +2056,7 @@ atomic_cas_segfault:
     write_done 128, stp64_imm_postidx_sp_1
     str x26, [_cpu, #CPU_sp]
     gret
-    write_bullshit 128, stp64_imm_postidx_sp_1
+    write_slow_path 128, stp64_imm_postidx_sp_1
 
 // LDP Xt, Xt2, [Xn, #imm]! — pre-indexed
 .gadget ldp64_imm_preidx_fast
@@ -2080,7 +2080,7 @@ atomic_cas_segfault:
     ubfx x9, x22, #16, #5           // rn
     str x26, [x11, x9, lsl #3]      // writeback base = base + offset
     gret
-    read_bullshit 128, ldp64_imm_preidx_fast_1
+    read_slow_path 128, ldp64_imm_preidx_fast_1
 
 // LDP Xt, Xt2, [Xn], #imm — post-indexed
 .gadget ldp64_imm_postidx_fast
@@ -2104,7 +2104,7 @@ atomic_cas_segfault:
     ubfx x9, x22, #16, #5
     str x26, [x11, x9, lsl #3]      // writeback base
     gret
-    read_bullshit 128, ldp64_imm_postidx_fast_1
+    read_slow_path 128, ldp64_imm_postidx_fast_1
 
 // STP Xt, Xt2, [Xn, #imm]! — pre-indexed
 .gadget stp64_imm_preidx_fast
@@ -2129,7 +2129,7 @@ atomic_cas_segfault:
     ubfx x9, x22, #16, #5
     str x26, [x11, x9, lsl #3]      // writeback
     gret
-    write_bullshit 128, stp64_imm_preidx_fast_1
+    write_slow_path 128, stp64_imm_preidx_fast_1
 
 // STP Xt, Xt2, [Xn], #imm — post-indexed
 .gadget stp64_imm_postidx_fast
@@ -2154,7 +2154,7 @@ atomic_cas_segfault:
     ubfx x9, x22, #16, #5
     str x26, [x11, x9, lsl #3]
     gret
-    write_bullshit 128, stp64_imm_postidx_fast_1
+    write_slow_path 128, stp64_imm_postidx_fast_1
 
 // Fast-path LDP Wt, Wt2, [Xn, #imm] (rn!=31, rt!=31, rt2!=31)
 .gadget ldp32_imm_fast
@@ -2175,7 +2175,7 @@ atomic_cas_segfault:
     str x23, [x11, x8, lsl #3]     // x11 survives read_prep
     str x25, [x11, x9, lsl #3]
     gret
-    read_bullshit 64, ldp32_imm_fast_1
+    read_slow_path 64, ldp32_imm_fast_1
 
 // Fast-path STP Wt, Wt2, [Xn, #imm] (rn!=31, rt!=31, rt2!=31)
 .gadget stp32_imm_fast
@@ -2198,7 +2198,7 @@ atomic_cas_segfault:
     str w25, [_addr, #4]
     write_done 64, stp32_imm_fast_1
     gret
-    write_bullshit 64, stp32_imm_fast_1
+    write_slow_path 64, stp32_imm_fast_1
 
 // Fused LDP Xt, Xt2, [Xn, #imm] - 64-bit load pair with signed offset
 .gadget ldp64_imm
@@ -2231,7 +2231,7 @@ atomic_cas_segfault:
     str x25, [x10, x9, lsl #3]
 4:  mov _addr, x24
     gret
-    read_bullshit 128, ldp64_imm_1
+    read_slow_path 128, ldp64_imm_1
 
 // Fused LDP Wt, Wt2, [Xn, #imm] - 32-bit load pair with signed offset
 .gadget ldp32_imm
@@ -2262,7 +2262,7 @@ atomic_cas_segfault:
     str x25, [x10, x9, lsl #3]
 4:  mov _addr, x24
     gret
-    read_bullshit 64, ldp32_imm_1
+    read_slow_path 64, ldp32_imm_1
 
 // Fused STP Xt, Xt2, [Xn, #imm] - 64-bit store pair with signed offset
 .gadget stp64_imm
@@ -2298,7 +2298,7 @@ atomic_cas_segfault:
     write_done 128, stp64_imm_1
     mov _addr, x24
     gret
-    write_bullshit 128, stp64_imm_1
+    write_slow_path 128, stp64_imm_1
 
 // Fused STP Wt, Wt2, [Xn, #imm] - 32-bit store pair with signed offset
 .gadget stp32_imm
@@ -2332,7 +2332,7 @@ atomic_cas_segfault:
     write_done 64, stp32_imm_1
     mov _addr, x24
     gret
-    write_bullshit 64, stp32_imm_1
+    write_slow_path 64, stp32_imm_1
 
 /*
  * Fused ADRP+LDR64 gadget
@@ -2366,7 +2366,7 @@ atomic_cas_segfault:
     str _tmp, [x11, x8, lsl #3]
     mov _addr, x24
     gret
-    read_bullshit 64, fused_adrp_ldr64_1
+    read_slow_path 64, fused_adrp_ldr64_1
 
 /*
  * Fused ADRP+ADD gadget
@@ -2540,7 +2540,7 @@ simd_interleaved_write_segfault:
     strb w11, [x9]              // store byte to lane
     mov _addr, x24
     gret
-    read_bullshit 8, ld1_single_b_1
+    read_slow_path 8, ld1_single_b_1
 
 /*
  * LD1 {Vt.H}[lane], [Xn] - Load single halfword to vector lane
@@ -2562,7 +2562,7 @@ simd_interleaved_write_segfault:
     strh w11, [x9]
     mov _addr, x24
     gret
-    read_bullshit 16, ld1_single_h_1
+    read_slow_path 16, ld1_single_h_1
 
 /*
  * LD1 {Vt.S}[lane], [Xn] - Load single word to vector lane
@@ -2584,7 +2584,7 @@ simd_interleaved_write_segfault:
     str w11, [x9]
     mov _addr, x24
     gret
-    read_bullshit 32, ld1_single_s_1
+    read_slow_path 32, ld1_single_s_1
 
 /*
  * LD1 {Vt.D}[lane], [Xn] - Load single doubleword to vector lane
@@ -2606,7 +2606,7 @@ simd_interleaved_write_segfault:
     str x11, [x9]
     mov _addr, x24
     gret
-    read_bullshit 64, ld1_single_d_1
+    read_slow_path 64, ld1_single_d_1
 
 /*
  * LD1R {Vt.T}, [Xn] - Load single element and replicate to all lanes
@@ -2642,7 +2642,7 @@ ld1r_dword:
     dup v0.2d, x11
     b ld1r_store
 
-    read_bullshit 64, ld1r_dword_1
+    read_slow_path 64, ld1r_dword_1
 
 ld1r_word:
     read_prep 32, ld1r_word_1
@@ -2650,7 +2650,7 @@ ld1r_word:
     dup v0.4s, w11
     b ld1r_store
 
-    read_bullshit 32, ld1r_word_1
+    read_slow_path 32, ld1r_word_1
 
 ld1r_half:
     read_prep 16, ld1r_half_1
@@ -2658,7 +2658,7 @@ ld1r_half:
     dup v0.8h, w11
     b ld1r_store
 
-    read_bullshit 16, ld1r_half_1
+    read_slow_path 16, ld1r_half_1
 
 ld1r_byte:
     read_prep 8, ld1r_byte_1
@@ -2666,7 +2666,7 @@ ld1r_byte:
     dup v0.16b, w11
     b ld1r_store
 
-    read_bullshit 8, ld1r_byte_1
+    read_slow_path 8, ld1r_byte_1
 
 ld1r_store:
     // Store replicated vector to cpu->fp[rt]
@@ -2716,7 +2716,7 @@ ld2r_dword:
     dup v0.2d, x11
     dup v1.2d, x12
     b ld2r_store
-    read_bullshit 128, ld2r_dword_1
+    read_slow_path 128, ld2r_dword_1
 
 ld2r_word:
     read_prep 64, ld2r_word_1
@@ -2725,7 +2725,7 @@ ld2r_word:
     dup v0.4s, w11
     dup v1.4s, w12
     b ld2r_store
-    read_bullshit 64, ld2r_word_1
+    read_slow_path 64, ld2r_word_1
 
 ld2r_half:
     read_prep 32, ld2r_half_1
@@ -2734,7 +2734,7 @@ ld2r_half:
     dup v0.8h, w11
     dup v1.8h, w12
     b ld2r_store
-    read_bullshit 32, ld2r_half_1
+    read_slow_path 32, ld2r_half_1
 
 ld2r_byte:
     read_prep 16, ld2r_byte_1
@@ -2743,7 +2743,7 @@ ld2r_byte:
     dup v0.16b, w11
     dup v1.16b, w12
     b ld2r_store
-    read_bullshit 16, ld2r_byte_1
+    read_slow_path 16, ld2r_byte_1
 
 ld2r_store:
     add x9, _cpu, #CPU_fp
@@ -2798,7 +2798,7 @@ ld3r_dword:
     dup v1.2d, x12
     dup v2.2d, x13
     b ld3r_store
-    read_bullshit 192, ld3r_dword_1
+    read_slow_path 192, ld3r_dword_1
 
 ld3r_word:
     read_prep 96, ld3r_word_1
@@ -2809,7 +2809,7 @@ ld3r_word:
     dup v1.4s, w12
     dup v2.4s, w13
     b ld3r_store
-    read_bullshit 96, ld3r_word_1
+    read_slow_path 96, ld3r_word_1
 
 ld3r_half:
     read_prep 48, ld3r_half_1
@@ -2820,7 +2820,7 @@ ld3r_half:
     dup v1.8h, w12
     dup v2.8h, w13
     b ld3r_store
-    read_bullshit 48, ld3r_half_1
+    read_slow_path 48, ld3r_half_1
 
 ld3r_byte:
     read_prep 24, ld3r_byte_1
@@ -2831,7 +2831,7 @@ ld3r_byte:
     dup v1.16b, w12
     dup v2.16b, w13
     b ld3r_store
-    read_bullshit 24, ld3r_byte_1
+    read_slow_path 24, ld3r_byte_1
 
 ld3r_store:
     add x9, _cpu, #CPU_fp
@@ -2898,7 +2898,7 @@ ld4r_dword:
     dup v2.2d, x13
     dup v3.2d, x14
     b ld4r_store
-    read_bullshit 256, ld4r_dword_1
+    read_slow_path 256, ld4r_dword_1
 
 ld4r_word:
     read_prep 128, ld4r_word_1
@@ -2911,7 +2911,7 @@ ld4r_word:
     dup v2.4s, w13
     dup v3.4s, w14
     b ld4r_store
-    read_bullshit 128, ld4r_word_1
+    read_slow_path 128, ld4r_word_1
 
 ld4r_half:
     read_prep 64, ld4r_half_1
@@ -2924,7 +2924,7 @@ ld4r_half:
     dup v2.8h, w13
     dup v3.8h, w14
     b ld4r_store
-    read_bullshit 64, ld4r_half_1
+    read_slow_path 64, ld4r_half_1
 
 ld4r_byte:
     read_prep 32, ld4r_byte_1
@@ -2937,7 +2937,7 @@ ld4r_byte:
     dup v2.16b, w13
     dup v3.16b, w14
     b ld4r_store
-    read_bullshit 32, ld4r_byte_1
+    read_slow_path 32, ld4r_byte_1
 
 ld4r_store:
     add x9, _cpu, #CPU_fp
@@ -3004,7 +3004,7 @@ ld4r_store_64:
     write_done 8, st1_single_b_1
     mov _addr, x24
     gret
-    write_bullshit 8, st1_single_b_1
+    write_slow_path 8, st1_single_b_1
 
 /*
  * ST1 {Vt.H}[lane], [Xn] - Store single halfword from vector lane
@@ -3027,7 +3027,7 @@ ld4r_store_64:
     write_done 16, st1_single_h_1
     mov _addr, x24
     gret
-    write_bullshit 16, st1_single_h_1
+    write_slow_path 16, st1_single_h_1
 
 /*
  * ST1 {Vt.S}[lane], [Xn] - Store single word from vector lane
@@ -3050,7 +3050,7 @@ ld4r_store_64:
     write_done 32, st1_single_s_1
     mov _addr, x24
     gret
-    write_bullshit 32, st1_single_s_1
+    write_slow_path 32, st1_single_s_1
 
 /*
  * ST1 {Vt.D}[lane], [Xn] - Store single doubleword from vector lane
@@ -3073,7 +3073,7 @@ ld4r_store_64:
     write_done 64, st1_single_d_1
     mov _addr, x24
     gret
-    write_bullshit 64, st1_single_d_1
+    write_slow_path 64, st1_single_d_1
 
 /*
  * LDXR — Load exclusive with exclusive monitor save
@@ -3125,7 +3125,7 @@ ldxr_done:
     str _tmp, [x9, x23, lsl #3]
 1:  gret
 
-    read_bullshit 32, ldxr_1
+    read_slow_path 32, ldxr_1
 
 /*
  * STXR — Store exclusive via atomic CAS

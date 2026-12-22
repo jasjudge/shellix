@@ -323,7 +323,7 @@ struct uname {
     char release[UNAME_LENGTH];  // 1.2.3-shellix
     char version[UNAME_LENGTH];  // Shellix
     char arch[UNAME_LENGTH];     // i686
-    char domain[UNAME_LENGTH];   // lol
+    char domain[UNAME_LENGTH];   // (none)
 };
 void do_uname(struct uname *uts);
 dword_t sys_uname(addr_t uts_addr);
