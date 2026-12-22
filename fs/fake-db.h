@@ -28,7 +28,19 @@ struct fakefs_db {
         sqlite3_stmt *orphan_clear;
     } stmt;
     sqlite3_mutex *lock;
+
+    // A read transaction is only begun when a query really runs: a lookup
+    // that the cache answers doesn't touch SQLite at all.
+    bool read_pending; // db_begin_read was called, BEGIN not run yet
+    bool writing; // inside db_begin_write
+    // Memory cache of what's in the database, see fake-db.c. NULL if none.
+    struct fake_cache *cache;
+    int change_token; // Darwin notification token, -1 if none
 };
+
+// Set by the Files extension: after each write it commits, it tells the app,
+// which empties its cache. Changes made by the app itself keep it up to date.
+extern bool fake_db_announce_changes;
 
 int fake_db_init(struct fakefs_db *fs, const char *db_path, int root_fd);
 int fake_db_deinit(struct fakefs_db *fs);
@@ -70,5 +82,7 @@ void inode_note_orphan(struct fakefs_db *fs, inode_t inode);
 // After the cleanup of `inode` ran (whether or not it deleted the stats row).
 void inode_clear_orphan(struct fakefs_db *fs, inode_t inode);
 void path_rename(struct fakefs_db *fs, const char *src, const char *dst);
+// After a statement that the functions above don't know about changed `inode`
+void fake_cache_forget_inode(struct fakefs_db *fs, inode_t inode);
 
 #endif

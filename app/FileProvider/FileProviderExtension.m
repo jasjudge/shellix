@@ -40,6 +40,8 @@
             _root = [fs_dir URLByAppendingPathComponent:@"data"];
             _mount.source = strdup(_root.fileSystemRepresentation);
             _mount.root_fd = open(_mount.source, O_RDONLY | O_DIRECTORY);
+            // the app caches what's in the database, so tell it about changes
+            fake_db_announce_changes = true;
             int err = fake_db_init(&_mount.db, [fs_dir URLByAppendingPathComponent:@"meta.db"].fileSystemRepresentation, _mount.root_fd);
             if (err < 0) {
                 NSLog(@"error opening root: %d", err);

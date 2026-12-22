@@ -351,12 +351,13 @@ static int elf_exec(struct fd *fd, const char *file, struct exec_args argv, stru
     // declare elf aux now so we can know how big it is
     struct aux_ent aux[] = {
         {AX_SYSINFO_EHDR, current->mm->vdso},
-        // FP|ASIMD|EVTSTRM|AES|PMULL|SHA1|SHA2|CRC32|ATOMICS|SHA512. AES+PMULL
+        // FP|ASIMD|EVTSTRM|AES|PMULL|SHA1|SHA2|CRC32|ATOMICS. AES+PMULL
         // enables ring's gcm_ghash_clmul (64-bit CLMUL) path. The SHA and CRC32
         // instructions run as the host's own (asbestos/guest-arm64/gadgets-aarch64/crypto.S),
         // so OpenSSL, git and zlib use them instead of much slower plain code.
-        // Not SHA3: RAX1, XAR and BCAX aren't translated.
-        {AX_HWCAP, 0x2001ff},
+        // Not SHA3: RAX1, XAR and BCAX aren't translated. Not SHA512: on the
+        // iPhone, OpenSSL's precompiled plain code was faster (429 vs 314 MB/s).
+        {AX_HWCAP, 0x1ff},
         {AX_PAGESZ, PAGE_SIZE},
         {AX_CLKTCK, 0x64},
         {AX_PHDR, load_addr + header.prghead_off},

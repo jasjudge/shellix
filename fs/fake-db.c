@@ -1,3 +1,6 @@
+#if defined(__APPLE__)
+#include <notify.h> // before the project's headers, whose macros it trips over
+#endif
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -6,6 +9,150 @@
 #include "misc.h"
 #include "fs/fake-db.h"
 #include "util/signpost.h"
+
+// Memory cache in front of the database. Every path operation looked a path up
+// with SQLite, which took most of the ~13 us that stat() cost: a read
+// transaction (with locks on the WAL's shared memory) and the page cache. Two
+// direct-mapped tables answer most lookups instead: path -> inode, and inode ->
+// stat. Only what's in the database is cached, never that a path is missing.
+//
+// Changes made through this file keep the tables right. Everything is
+// forgotten when a write transaction is rolled back, and when the Files
+// extension (another process) says it changed the database.
+#define FAKE_CACHE_PATHS 8192
+#define FAKE_CACHE_INODES 8192
+struct fake_cache_path {
+    char *path; // NULL = empty
+    inode_t inode;
+};
+struct fake_cache_inode {
+    inode_t inode; // 0 = empty
+    struct shellix_stat stat;
+};
+struct fake_cache {
+    struct fake_cache_path paths[FAKE_CACHE_PATHS];
+    struct fake_cache_inode inodes[FAKE_CACHE_INODES];
+};
+
+bool fake_db_announce_changes = false;
+#define FAKE_DB_CHANGED "group.com.jasjudge.shellix.fakefs-changed"
+
+static uint64_t hash_path(const char *path) {
+    uint64_t h = 1469598103934665603ull; // FNV-1a
+    for (const unsigned char *c = (const unsigned char *) path; *c; c++)
+        h = (h ^ *c) * 1099511628211ull;
+    return h;
+}
+
+static void cache_clear(struct fakefs_db *fs) {
+    struct fake_cache *cache = fs->cache;
+    if (cache == NULL)
+        return;
+    for (int i = 0; i < FAKE_CACHE_PATHS; i++) {
+        free(cache->paths[i].path);
+        cache->paths[i].path = NULL;
+    }
+    memset(cache->inodes, 0, sizeof(cache->inodes));
+}
+
+// Before using the cache: did the Files extension change the database?
+static void cache_check_outside(struct fakefs_db *fs) {
+#if defined(__APPLE__)
+    if (fs->cache == NULL || fs->change_token < 0)
+        return;
+    int changed = 0;
+    if (notify_check(fs->change_token, &changed) != NOTIFY_STATUS_OK || changed)
+        cache_clear(fs);
+#endif
+}
+
+static struct fake_cache_path *cache_path_slot(struct fakefs_db *fs, const char *path) {
+    return &fs->cache->paths[hash_path(path) & (FAKE_CACHE_PATHS - 1)];
+}
+static bool cache_get_path(struct fakefs_db *fs, const char *path, inode_t *inode) {
+    if (fs->cache == NULL)
+        return false;
+    struct fake_cache_path *slot = cache_path_slot(fs, path);
+    if (slot->path == NULL || strcmp(slot->path, path) != 0)
+        return false;
+    *inode = slot->inode;
+    return true;
+}
+static void cache_put_path(struct fakefs_db *fs, const char *path, inode_t inode) {
+    if (fs->cache == NULL)
+        return;
+    struct fake_cache_path *slot = cache_path_slot(fs, path);
+    if (slot->path != NULL && strcmp(slot->path, path) == 0) {
+        slot->inode = inode;
+        return;
+    }
+    char *copy = strdup(path);
+    if (copy == NULL)
+        return;
+    free(slot->path);
+    slot->path = copy;
+    slot->inode = inode;
+}
+static void cache_forget_path(struct fakefs_db *fs, const char *path) {
+    if (fs->cache == NULL)
+        return;
+    struct fake_cache_path *slot = cache_path_slot(fs, path);
+    if (slot->path != NULL && strcmp(slot->path, path) == 0) {
+        free(slot->path);
+        slot->path = NULL;
+    }
+}
+static struct fake_cache_inode *cache_inode_slot(struct fakefs_db *fs, inode_t inode) {
+    return &fs->cache->inodes[(inode * 0x9E3779B97F4A7C15ull >> 40) & (FAKE_CACHE_INODES - 1)];
+}
+static bool cache_get_stat(struct fakefs_db *fs, inode_t inode, struct shellix_stat *stat) {
+    if (fs->cache == NULL || inode == 0)
+        return false;
+    struct fake_cache_inode *slot = cache_inode_slot(fs, inode);
+    if (slot->inode != inode)
+        return false;
+    *stat = slot->stat;
+    return true;
+}
+static void cache_put_stat(struct fakefs_db *fs, inode_t inode, const struct shellix_stat *stat) {
+    if (fs->cache == NULL || inode == 0)
+        return;
+    struct fake_cache_inode *slot = cache_inode_slot(fs, inode);
+    slot->inode = inode;
+    slot->stat = *stat;
+}
+void fake_cache_forget_inode(struct fakefs_db *fs, inode_t inode) {
+    if (fs->cache == NULL)
+        return;
+    struct fake_cache_inode *slot = cache_inode_slot(fs, inode);
+    if (slot->inode == inode)
+        slot->inode = 0;
+}
+
+static void cache_init(struct fakefs_db *fs) {
+    fs->cache = calloc(1, sizeof(struct fake_cache));
+    fs->change_token = -1;
+#if defined(__APPLE__)
+    // The Files extension doesn't cache, so it doesn't need to listen
+    if (fs->cache != NULL && !fake_db_announce_changes &&
+            notify_register_check(FAKE_DB_CHANGED, &fs->change_token) != NOTIFY_STATUS_OK) {
+        // without a way to hear about its changes, caching would be wrong
+        free(fs->cache);
+        fs->cache = NULL;
+        fs->change_token = -1;
+    }
+#endif
+}
+static void cache_deinit(struct fakefs_db *fs) {
+    cache_clear(fs);
+    free(fs->cache);
+    fs->cache = NULL;
+#if defined(__APPLE__)
+    if (fs->change_token >= 0)
+        notify_cancel(fs->change_token);
+#endif
+    fs->change_token = -1;
+}
 
 static void db_check_error(struct fakefs_db *fs) {
     int errcode = sqlite3_errcode(fs->db);
@@ -130,7 +277,17 @@ static int db_exec_oneshot(struct fakefs_db *fs, const char *sql) {
     return (rc == SQLITE_DONE || rc == SQLITE_ROW || rc == SQLITE_OK) ? SQLITE_OK : rc;
 }
 
+// Runs the BEGIN that db_begin_read put off, before the first real query
+static void db_start_pending_read(struct fakefs_db *fs) {
+    if (!fs->read_pending)
+        return;
+    fs->read_pending = false;
+    db_exec_retry(fs, fs->stmt.begin_deferred);
+    db_reset_retry(fs, fs->stmt.begin_deferred);
+}
+
 bool db_exec(struct fakefs_db *fs, sqlite3_stmt *stmt) {
+    db_start_pending_read(fs);
     SHELLIX_SIGNPOST_SCOPE_BEGIN(fs, "db_exec", _dbe_spid);
     bool r = db_exec_retry(fs, stmt);
     SHELLIX_SIGNPOST_SCOPE_END(fs, "db_exec", _dbe_spid);
@@ -146,19 +303,38 @@ void db_exec_reset(struct fakefs_db *fs, sqlite3_stmt *stmt) {
 
 void db_begin_read(struct fakefs_db *fs) {
     sqlite3_mutex_enter(fs->lock);
-    db_exec_reset(fs, fs->stmt.begin_deferred);
+    cache_check_outside(fs);
+    fs->read_pending = true;
 }
 void db_begin_write(struct fakefs_db *fs) {
     sqlite3_mutex_enter(fs->lock);
+    cache_check_outside(fs);
+    fs->read_pending = false;
     db_exec_reset(fs, fs->stmt.begin_immediate);
+    fs->writing = true;
+}
+static void db_end(struct fakefs_db *fs, sqlite3_stmt *end) {
+    bool wrote = fs->writing;
+    fs->writing = false;
+    if (fs->read_pending) {
+        // nothing was asked of SQLite, so there's no transaction to end
+        fs->read_pending = false;
+    } else {
+        db_exec_reset(fs, end);
+    }
+    if (wrote && end == fs->stmt.rollback)
+        cache_clear(fs); // the cache may have what was just undone
+#if defined(__APPLE__)
+    if (wrote && fake_db_announce_changes)
+        notify_post(FAKE_DB_CHANGED);
+#endif
+    sqlite3_mutex_leave(fs->lock);
 }
 void db_commit(struct fakefs_db *fs) {
-    db_exec_reset(fs, fs->stmt.commit);
-    sqlite3_mutex_leave(fs->lock);
+    db_end(fs, fs->stmt.commit);
 }
 void db_rollback(struct fakefs_db *fs) {
-    db_exec_reset(fs, fs->stmt.rollback);
-    sqlite3_mutex_leave(fs->lock);
+    db_end(fs, fs->stmt.rollback);
 }
 
 static void bind_path(sqlite3_stmt *stmt, int i, const char *path) {
@@ -166,23 +342,40 @@ static void bind_path(sqlite3_stmt *stmt, int i, const char *path) {
 }
 
 inode_t path_get_inode(struct fakefs_db *fs, const char *path) {
+    inode_t inode = 0;
+    if (cache_get_path(fs, path, &inode))
+        return inode;
     // select inode from paths where path = ?
     bind_path(fs->stmt.path_get_inode, 1, path);
-    inode_t inode = 0;
     if (db_exec(fs, fs->stmt.path_get_inode))
         inode = sqlite3_column_int64(fs->stmt.path_get_inode, 0);
     db_reset(fs, fs->stmt.path_get_inode);
+    if (inode != 0)
+        cache_put_path(fs, path, inode);
     return inode;
 }
 bool path_read_stat(struct fakefs_db *fs, const char *path, struct shellix_stat *stat, inode_t *inode) {
+    inode_t cached_inode;
+    struct shellix_stat cached_stat;
+    if (cache_get_path(fs, path, &cached_inode) && cache_get_stat(fs, cached_inode, &cached_stat)) {
+        if (inode)
+            *inode = cached_inode;
+        if (stat)
+            *stat = cached_stat;
+        return true;
+    }
     // select inode, stat from stats natural join paths where path = ?
     bind_path(fs->stmt.path_read_stat, 1, path);
     bool exists = db_exec(fs, fs->stmt.path_read_stat);
     if (exists) {
+        inode_t found = sqlite3_column_int64(fs->stmt.path_read_stat, 0);
+        struct shellix_stat found_stat = *(struct shellix_stat *) sqlite3_column_blob(fs->stmt.path_read_stat, 1);
         if (inode)
-            *inode = sqlite3_column_int64(fs->stmt.path_read_stat, 0);
+            *inode = found;
         if (stat)
-            *stat = *(struct shellix_stat *) sqlite3_column_blob(fs->stmt.path_read_stat, 1);
+            *stat = found_stat;
+        cache_put_path(fs, path, found);
+        cache_put_stat(fs, found, &found_stat);
     }
     db_reset(fs, fs->stmt.path_read_stat);
     return exists;
@@ -195,6 +388,8 @@ inode_t path_create(struct fakefs_db *fs, const char *path, struct shellix_stat 
     // insert or replace into paths values (?, last_insert_rowid())
     bind_path(fs->stmt.path_create_path, 1, path);
     db_exec_reset(fs, fs->stmt.path_create_path);
+    cache_put_path(fs, path, inode);
+    cache_put_stat(fs, inode, stat);
     return inode;
 }
 
@@ -203,11 +398,15 @@ void inode_read_stat_or_die(struct fakefs_db *fs, inode_t inode, struct shellix_
         die("inode_read_stat(%llu): missing inode", (unsigned long long) inode);
 }
 bool inode_read_stat_if_exist(struct fakefs_db *fs, inode_t inode, struct shellix_stat *stat) {
+    if (cache_get_stat(fs, inode, stat))
+        return true;
     // select stat from stats where inode = ?
     sqlite3_bind_int64(fs->stmt.inode_read_stat, 1, inode);
     bool exist = db_exec(fs, fs->stmt.inode_read_stat);
-    if (exist)
+    if (exist) {
         *stat = *(struct shellix_stat *) sqlite3_column_blob(fs->stmt.inode_read_stat, 0);
+        cache_put_stat(fs, inode, stat);
+    }
     db_reset(fs, fs->stmt.inode_read_stat);
     return exist;
 }
@@ -216,6 +415,11 @@ void inode_write_stat(struct fakefs_db *fs, inode_t inode, struct shellix_stat *
     sqlite3_bind_blob(fs->stmt.inode_write_stat, 1, stat, sizeof(*stat), SQLITE_TRANSIENT);
     sqlite3_bind_int64(fs->stmt.inode_write_stat, 2, inode);
     db_exec_reset(fs, fs->stmt.inode_write_stat);
+    // updating a row that isn't there changes nothing, so don't cache it then
+    if (sqlite3_changes(fs->db) > 0)
+        cache_put_stat(fs, inode, stat);
+    else
+        fake_cache_forget_inode(fs, inode);
 }
 
 void path_link(struct fakefs_db *fs, const char *src, const char *dst) {
@@ -229,6 +433,7 @@ void path_link_inode(struct fakefs_db *fs, inode_t inode, const char *dst) {
     bind_path(fs->stmt.path_link, 1, dst);
     sqlite3_bind_int64(fs->stmt.path_link, 2, inode);
     db_exec_reset(fs, fs->stmt.path_link);
+    cache_put_path(fs, dst, inode);
 }
 bool path_has_children(struct fakefs_db *fs, const char *path) {
     // select 1 from paths where path >= ? [path plus /] and path < ? [path plus 0]
@@ -252,6 +457,7 @@ inode_t path_unlink(struct fakefs_db *fs, const char *path) {
     // delete from paths where path = ?
     bind_path(fs->stmt.path_unlink, 1, path);
     db_exec_reset(fs, fs->stmt.path_unlink);
+    cache_forget_path(fs, path);
     inode_note_orphan(fs, inode);
     return inode;
 }
@@ -285,6 +491,14 @@ void path_rename(struct fakefs_db *fs, const char *src, const char *dst) {
     sqlite3_bind_blob(fs->stmt.path_rename, 4, src_extra, src_len + 1, SQLITE_TRANSIENT);
     sqlite3_bind_blob(fs->stmt.path_rename, 5, src_extra, src_len, SQLITE_TRANSIENT);
     db_exec_reset(fs, fs->stmt.path_rename);
+    // Everything under src moved, and whatever was at dst is replaced. Paths
+    // aren't kept in order, so forget them all; the inodes stay right.
+    if (fs->cache != NULL) {
+        for (int i = 0; i < FAKE_CACHE_PATHS; i++) {
+            free(fs->cache->paths[i].path);
+            fs->cache->paths[i].path = NULL;
+        }
+    }
 }
 
 #if DEBUG_sql
@@ -313,6 +527,9 @@ extern int fakefs_rebuild(struct fakefs_db *fs, int root_fd);
 extern int fakefs_migrate(struct fakefs_db *fs, int root_fd);
 
 int fake_db_init(struct fakefs_db *fs, const char *db_path, int root_fd) {
+    fs->cache = NULL;
+    fs->change_token = -1;
+    fs->read_pending = fs->writing = false;
     int err = sqlite3_open_v2(db_path, &fs->db, SQLITE_OPEN_READWRITE, NULL);
     if (err != SQLITE_OK) {
         printk("error opening database: %s\n", sqlite3_errmsg(fs->db));
@@ -431,6 +648,7 @@ int fake_db_init(struct fakefs_db *fs, const char *db_path, int root_fd) {
     PREPARE_OR_FAIL(orphan_note, "insert or ignore into orphans (inode) values (?)");
     PREPARE_OR_FAIL(orphan_clear, "delete from orphans where inode = ?");
 #undef PREPARE_OR_FAIL
+    cache_init(fs);
     return 0;
 
 init_fail:
@@ -446,6 +664,7 @@ init_fail:
 }
 
 int fake_db_deinit(struct fakefs_db *fs) {
+    cache_deinit(fs);
     if (fs->db) {
         sqlite3_finalize(fs->stmt.begin_deferred);
         sqlite3_finalize(fs->stmt.begin_immediate);

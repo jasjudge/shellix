@@ -185,6 +185,22 @@ void handle_interrupt(int interrupt) {
                         case 64:  // write
                         case 65:  // readv
                         case 66:  // writev
+                        // the others that Linux restarts for SA_RESTART (ERESTARTSYS)
+                        case 67:  // pread64
+                        case 68:  // pwrite64
+                        case 69:  // preadv
+                        case 70:  // pwritev
+                        case 25:  // fcntl (F_SETLKW)
+                        case 32:  // flock
+                        case 56:  // openat (a fifo)
+                        case 95:  // waitid
+                        case 260: // wait4
+                        case 202: // accept
+                        case 242: // accept4
+                        case 206: // sendto
+                        case 207: // recvfrom
+                        case 211: // sendmsg
+                        case 212: // recvmsg
                             current->syscall_restartable = true;
                             break;
                         default:

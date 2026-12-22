@@ -560,6 +560,7 @@ static void fakefs_inode_orphaned(struct mount *mount, ino_t inode) {
     db_begin_write(fs);
     sqlite3_bind_int64(fs->stmt.try_cleanup_inode, 1, inode);
     db_exec_reset(fs, fs->stmt.try_cleanup_inode);
+    fake_cache_forget_inode(fs, inode);
     inode_clear_orphan(fs, inode);
     db_commit(fs);
 }
