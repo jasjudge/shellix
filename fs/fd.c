@@ -55,6 +55,7 @@ int fd_close(struct fd *fd) {
             mount_release(fd->mount);
         if (fd->bind)
             mount_release(fd->bind);
+        free(fd->path_cache);
         free(fd);
     }
     return err;

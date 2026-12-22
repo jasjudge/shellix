@@ -280,6 +280,41 @@ static int __path_normalize(const char *at_path, const char *path, char *out, in
     return 0;
 }
 
+// The path of the folder a lookup starts from (the root, the current folder or
+// a dirfd). Asking the host for it (F_GETPATH) was one of the two host calls
+// in every stat, and costs several microseconds on iOS. It only changes when
+// that folder or one above it is renamed, removed or mounted over, which bumps
+// the same generation as the cache above, and the same TTL covers changes made
+// outside Shellix.
+static int getpath_cached(struct fd *at, char *out) {
+    if (!S_ISDIR(at->type))
+        return generic_getpath(at, out);
+    uint64_t gen = path_cache_snapshot();
+    uint64_t now = get_time_ns();
+    lock(&path_cache_lock);
+    if (at->path_cache != NULL && at->path_cache_gen == gen &&
+            now - at->path_cache_time <= PATH_CACHE_TTL_NS) {
+        strcpy(out, at->path_cache);
+        unlock(&path_cache_lock);
+        return 0;
+    }
+    unlock(&path_cache_lock);
+
+    int err = generic_getpath(at, out);
+    if (err < 0)
+        return err;
+    char *copy = strdup(out);
+    if (copy == NULL)
+        return 0;
+    lock(&path_cache_lock);
+    free(at->path_cache);
+    at->path_cache = copy;
+    at->path_cache_gen = gen; // from before the host call, so a change during it isn't missed
+    at->path_cache_time = now;
+    unlock(&path_cache_lock);
+    return 0;
+}
+
 int path_normalize(struct fd *at, const char *path, char *out, int flags) {
     assert(at != NULL);
     if (strcmp(path, "") == 0)
@@ -295,7 +330,7 @@ int path_normalize(struct fd *at, const char *path, char *out, int flags) {
 
     char at_path[MAX_PATH];
     if (at != NULL) {
-        int err = generic_getpath(at, at_path);
+        int err = getpath_cached(at, at_path);
         if (err < 0)
             return err;
         assert(path_is_normalized(at_path));

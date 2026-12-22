@@ -152,6 +152,10 @@ struct fd {
     struct mount *mount;
     // The bind mount this was opened through, if any, so its path can be shown
     struct mount *bind;
+    // The path of this folder, kept by path_normalize so it doesn't ask the
+    // host for it on every call (see fs/path.c). Under its lock.
+    char *path_cache;
+    uint64_t path_cache_gen, path_cache_time;
     int real_fd; // seeks on this fd require the lock TODO think about making a special lock just for that
     // [T-shellix-flock-proxy] host fd + 1 of this open file's flock proxy (see
     // realfs_flock), 0 if it never took a flock

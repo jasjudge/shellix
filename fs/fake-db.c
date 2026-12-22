@@ -130,11 +130,14 @@ void fake_cache_forget_inode(struct fakefs_db *fs, inode_t inode) {
 }
 
 static void cache_init(struct fakefs_db *fs) {
-    fs->cache = calloc(1, sizeof(struct fake_cache));
+    fs->cache = NULL;
     fs->change_token = -1;
+    // The Files extension doesn't cache: nothing tells it about the app's changes
+    if (fake_db_announce_changes)
+        return;
+    fs->cache = calloc(1, sizeof(struct fake_cache));
 #if defined(__APPLE__)
-    // The Files extension doesn't cache, so it doesn't need to listen
-    if (fs->cache != NULL && !fake_db_announce_changes &&
+    if (fs->cache != NULL &&
             notify_register_check(FAKE_DB_CHANGED, &fs->change_token) != NOTIFY_STATUS_OK) {
         // without a way to hear about its changes, caching would be wrong
         free(fs->cache);
