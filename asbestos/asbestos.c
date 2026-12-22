@@ -1227,3 +1227,63 @@ void cpu_poke(struct cpu_state *cpu) {
     }
     __atomic_store_n(cpu->poked_ptr, true, __ATOMIC_SEQ_CST);
 }
+
+// A host fault (SIGSEGV or SIGBUS) inside gadget code, from a stale TLB entry
+// or a guest page the host has protected, becomes a guest page fault: the
+// handler moves the host pc to jit_crash_trampoline, which returns
+// INT_JIT_CRASH to the dispatch loop, and handle_interrupt gives the guest its
+// SIGSEGV (or resolves CoW and growsdown). Returns false when the fault isn't
+// one of those, so the caller crashes as it would have. Used by the command
+// line's handler and the app's: until build 855 only the command line had
+// it, so in the app such a fault ended the whole app (EXC_BAD_ACCESS in
+// back_load8_imm_fast_1 from a program's mprotect test).
+extern void jit_crash_trampoline(void);
+extern __thread volatile uint64_t jit_last_host_fault, jit_last_x7, jit_last_x10;
+extern __thread volatile int jit_crash_count;
+bool asbestos_recover_host_fault(int sig, siginfo_t *info, void *ctx) {
+#if defined(__aarch64__) && defined(__APPLE__)
+    if ((sig != SIGSEGV && sig != SIGBUS) || !in_jit || jit_frame == NULL)
+        return false;
+    ucontext_t *uc = (ucontext_t *) ctx;
+#ifdef SHELLIX_JIT
+    // Pinned guest registers live only in host registers inside native code.
+    jit_crash_sync(uc);
+#endif
+    // Gadgets keep _cpu in x1. The C helpers they call (tlb_handle_miss,
+    // mem_ptr, malloc) use x1 for other things: a fault in one of them is a
+    // real host bug, and writing through x1 would only make it worse.
+    struct fiber_frame *frame = jit_frame;
+    uint64_t cpu_ptr = uc->uc_mcontext->__ss.__x[1];
+    if (cpu_ptr != (uint64_t) &frame->cpu)
+        return false;
+
+    // x7 = _addr (host pointer = data_minus_addr + guest_addr), and x10 holds
+    // data_minus_addr after a TLB hit
+    uint64_t x7 = uc->uc_mcontext->__ss.__x[7];
+    uint64_t x10 = uc->uc_mcontext->__ss.__x[10];
+    jit_last_host_fault = (uint64_t) info->si_addr;
+    jit_last_x7 = x7;
+    jit_last_x10 = x10;
+    jit_crash_count++;
+
+    // ESR bit 6 (WnR): 0 = read, 1 = write
+    uint64_t esr = uc->uc_mcontext->__es.__esr;
+    frame->cpu.segfault_addr = (x7 - x10) & 0xffffffffffffULL;
+    frame->cpu.segfault_was_write = (esr & 0x40) != 0;
+    // run the block again from its start once the fault is handled
+    frame->cpu.pc = jit_saved_pc;
+    // the sp fiber_enter saved, so fiber_exit pops the right frame
+    uc->uc_mcontext->__ss.__sp = frame->jit_exit_sp;
+    uc->uc_mcontext->__ss.__pc = (uint64_t) jit_crash_trampoline;
+
+    // the next fault must be able to come in too
+    sigset_t unblock;
+    sigemptyset(&unblock);
+    sigaddset(&unblock, sig);
+    sigprocmask(SIG_UNBLOCK, &unblock, NULL);
+    return true;
+#else
+    (void) sig; (void) info; (void) ctx;
+    return false;
+#endif
+}

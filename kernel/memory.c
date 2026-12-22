@@ -928,6 +928,8 @@ static void *mem_ptr_nofault(struct mem *mem, addr_t addr, int type) {
         return NULL;
     if (type == MEM_WRITE && !P_WRITABLE(entry->flags))
         return NULL;
+    if (type == MEM_READ && !P_ACCESSIBLE(entry->flags))
+        return NULL;
     return entry->data->data + entry->offset + PGOFFSET(addr);
 }
 
@@ -1176,6 +1178,10 @@ check_reservation: ;
     }
 
 have_entry:
+    // A page made PROT_NONE with mprotect keeps its memory: reading it has to
+    // fault (guard pages, garbage collector barriers), like writing it does
+    if (entry != NULL && type == MEM_READ && !P_ACCESSIBLE(entry->flags))
+        return NULL;
     // Diagnostic write watchpoint: host-side write acquisitions (user_write,
     // madvise zeroing, CoW) bypass the guest store gadgets — record them too.
     if (type == MEM_WRITE || type == MEM_WRITE_PTRACE) {

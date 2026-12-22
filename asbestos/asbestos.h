@@ -115,4 +115,9 @@ void asbestos_invalidate_range(struct asbestos *asbestos, page_t start, page_t e
 void asbestos_invalidate_page(struct asbestos *asbestos, page_t page);
 void asbestos_invalidate_all(struct asbestos *asbestos);
 
+// For a host SIGSEGV/SIGBUS handler: turns a fault in gadget code into a guest
+// page fault and returns true, or returns false if it's a real host crash
+#include <signal.h>
+bool asbestos_recover_host_fault(int sig, siginfo_t *info, void *ucontext);
+
 #endif

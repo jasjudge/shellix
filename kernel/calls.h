@@ -49,6 +49,7 @@ addr_t sys_brk(addr_t new_brk);
 #define MMAP_SHARED 0x1
 #define MMAP_PRIVATE 0x2
 #define MMAP_FIXED 0x10
+#define MMAP_FIXED_NOREPLACE 0x100000
 #define MMAP_ANONYMOUS 0x20
 #define MMAP_NORESERVE 0x4000
 addr_t sys_mmap(addr_t args_addr);

@@ -395,6 +395,16 @@ addr_t mmap_fd(struct fd *fd, addr_t addr, uint64_t len, dword_t prot, dword_t f
                 prot, flags);
     }
     page_t page;
+    // MAP_FIXED_NOREPLACE: exactly this address, but never over a mapping
+    // that's already there (EEXIST). It was taken as a hint, so the mapping
+    // silently went somewhere else.
+    if (flags & MMAP_FIXED_NOREPLACE) {
+        if (addr == 0 || PGOFFSET(addr) != 0)
+            return _EINVAL;
+        if (!pt_is_hole(current->mem, PAGE(addr), pages))
+            return _EEXIST;
+        flags |= MMAP_FIXED;
+    }
     if (addr != 0) {
         if (PGOFFSET(addr) != 0)
             return _EINVAL;

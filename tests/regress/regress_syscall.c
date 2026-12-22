@@ -1,3 +1,4 @@
+#include <setjmp.h>
 // Regression tests for the fs/wait syscall fixes landed on fix/ish-issue-batch.
 //
 // Each block below pins the observable behaviour of one bug so a future change
@@ -2018,6 +2019,33 @@ static void test_hangups_852(void) {
     }
 }
 
+// Reading a PROT_NONE page faults (mprotect'ed or fresh), and
+// MAP_FIXED_NOREPLACE over a mapping gives EEXIST
+static sigjmp_buf prot_none_jb;
+static void prot_none_handler(int sig) { siglongjmp(prot_none_jb, sig); }
+static void test_prot_none_855(void) {
+    struct sigaction sa = {0}, old;
+    sa.sa_handler = prot_none_handler;
+    sa.sa_flags = SA_NODEFER;
+    sigaction(SIGSEGV, &sa, &old);
+    long pg = sysconf(_SC_PAGESIZE);
+    volatile char *p = mmap(0, 2 * pg, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    p[pg] = 11;
+    mprotect((char *) p + pg, pg, PROT_NONE);
+    int sig = sigsetjmp(prot_none_jb, 1);
+    if (sig == 0) { (void) p[pg]; }
+    check(sig == SIGSEGV, "read of an mprotect PROT_NONE page faults");
+    volatile char *q = mmap(0, pg, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    sig = sigsetjmp(prot_none_jb, 1);
+    if (sig == 0) { (void) q[0]; }
+    check(sig == SIGSEGV, "read of a fresh PROT_NONE mapping faults");
+    void *r = mmap((void *) p, pg, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS | 0x100000, -1, 0);
+    check(r == MAP_FAILED && errno == EEXIST, "MAP_FIXED_NOREPLACE over a mapping gives EEXIST");
+    sigaction(SIGSEGV, &old, NULL);
+    munmap((void *) p, 2 * pg);
+    munmap((void *) q, pg);
+}
+
 // A signal to a process group reaches every member, not just the leader
 static void test_pgroup_854(void) {
     for (int mode = 0; mode < 2; mode++) {
@@ -2154,6 +2182,7 @@ int main(int argc, char **argv) {
     test_path_cache_852();
     test_hangups_852();
     test_pgroup_854();
+    test_prot_none_855();
 
     printf("\n================ RESULT ================\n");
     printf("  PASS: %d    FAIL: %d\n", pass, fail);

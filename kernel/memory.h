@@ -123,6 +123,8 @@ struct pt_entry {
 #define P_GROWSDOWN (1 << 3)
 #define P_COW (1 << 4)
 #define P_WRITABLE(flags) (flags & P_WRITE && !(flags & P_COW))
+// readable, or runnable (instructions are fetched as reads)
+#define P_ACCESSIBLE(flags) ((flags) & (P_READ | P_WRITE | P_EXEC))
 
 // mapping was created with pt_map_nothing
 #define P_ANONYMOUS (1 << 6)
