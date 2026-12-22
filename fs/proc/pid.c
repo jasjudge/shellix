@@ -189,11 +189,30 @@ static void rss_run_flush(struct rss_run *run, unsigned long *resident, unsigned
 
 // Count mapped pages by walking the page table. Must hold general_lock, which is
 // what keeps task->mem alive (do_exit unpublishes the mm under it).
+#define RSS_CACHE_NS 1000000000ull
+
+static uint64_t rss_now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t) ts.tv_sec * 1000000000ull + ts.tv_nsec;
+}
+
 static void count_mem_pages(struct mem *mem, unsigned long *total, unsigned long *resident, unsigned long *shared) {
     *total = *resident = *shared = 0;
     if (mem == NULL)
         return;
+    uint64_t now = rss_now_ns();
+    lock(&mem->rss_lock);
+    if (mem->rss_time_ns != 0 && now - mem->rss_time_ns < RSS_CACHE_NS && mem->rss_page_count == mem->page_count) {
+        *total = mem->rss_total;
+        *resident = mem->rss_resident;
+        *shared = mem->rss_shared;
+        unlock(&mem->rss_lock);
+        return;
+    }
+    unlock(&mem->rss_lock);
     read_wrlock(&mem->lock);
+    pages_t page_count = mem->page_count;
     struct rss_run run = {NULL, 0, false};
     page_t page = 0;
     while (page < MEM_PAGES) {
@@ -216,6 +235,13 @@ static void count_mem_pages(struct mem *mem, unsigned long *total, unsigned long
     }
     rss_run_flush(&run, resident, shared);
     read_wrunlock(&mem->lock);
+    lock(&mem->rss_lock);
+    mem->rss_time_ns = now;
+    mem->rss_page_count = page_count;
+    mem->rss_total = *total;
+    mem->rss_resident = *resident;
+    mem->rss_shared = *shared;
+    unlock(&mem->rss_lock);
 }
 
 // A process's memory, with a reference so its pages can be counted without

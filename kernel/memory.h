@@ -55,6 +55,15 @@ struct mem {
 
     wrlock_t lock;
     lock_t cow_lock;
+
+    // The last count of resident pages (fs/proc/pid.c), reused for up to a
+    // second while page_count stays the same: counting walks every page with
+    // mincore, ~45 ms for a 1.5 GB program on the iPhone, and top and ps read
+    // it for every process
+    lock_t rss_lock;
+    uint64_t rss_time_ns;
+    pages_t rss_page_count;
+    unsigned long rss_total, rss_resident, rss_shared;
 };
 
 // Address space layout for ARM64 guest.

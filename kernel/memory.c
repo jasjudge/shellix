@@ -44,6 +44,8 @@ void mem_init(struct mem *mem) {
     list_init(&mem->mmu.tlbs);
     wrlock_init(&mem->lock);
     lock_init(&mem->cow_lock);
+    lock_init(&mem->rss_lock);
+    mem->rss_time_ns = 0;
 }
 
 int pt_map_lazy(struct mem *mem, page_t start, pages_t pages, unsigned flags) {
