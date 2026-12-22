@@ -44,9 +44,19 @@ dword_t sys_setpgid(pid_t_ id, pid_t_ pgid) {
     // TODO cannot set process group of a child that has done exec
 
     if (tgroup->pgid != pgid) {
+        // Into the member list of the group being joined, which is kept on
+        // the struct pid of the group's id. It went on the list of the
+        // process's own id, so a group's list only had its leader, and
+        // kill(-pgid), killpg, kill(0) and Ctrl-C reached only the leader:
+        // the rest of a pipeline kept running.
+        struct pid *group_pid = pid_get(pgid);
+        if (group_pid == NULL) {
+            err = _EPERM;
+            goto out;
+        }
         list_remove(&tgroup->pgroup);
         tgroup->pgid = pgid;
-        list_add(&pid->pgroup, &tgroup->pgroup);
+        list_add(&group_pid->pgroup, &tgroup->pgroup);
     }
 
     err = 0;

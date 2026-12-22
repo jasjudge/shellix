@@ -359,11 +359,12 @@ static int proc_pid_status_show(struct proc_entry *entry, struct proc_data *buf)
     }
     proc_printf(buf, "Threads:\t%lu\n", (unsigned long) list_size(&task->group->threads));
     uint64_t ignored = 0, caught = 0;
-    for (int i = 0; i < NUM_SIGS && i < 64; i++) {
+    // action[] is indexed by signal number, and bit 0 is signal 1
+    for (int i = 1; i < NUM_SIGS && i <= 64; i++) {
         if (task->sighand->action[i].handler == SIG_IGN_)
-            ignored |= 1ull << i;
+            ignored |= sig_mask(i);
         else if (task->sighand->action[i].handler != SIG_DFL_)
-            caught |= 1ull << i;
+            caught |= sig_mask(i);
     }
     // bit 0 is signal 1 in both kinds of sets
     proc_printf(buf, "SigPnd:\t%016llx\nShdPnd:\t%016llx\n", (unsigned long long) task->pending, 0ull);

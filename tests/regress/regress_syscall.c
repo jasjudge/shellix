@@ -2018,6 +2018,44 @@ static void test_hangups_852(void) {
     }
 }
 
+// A signal to a process group reaches every member, not just the leader
+static void test_pgroup_854(void) {
+    for (int mode = 0; mode < 2; mode++) {
+        pid_t kids[4], leader = 0;
+        for (int i = 0; i < 4; i++) {
+            pid_t c = fork();
+            if (c == 0) {
+                setpgid(0, leader);
+                if (mode == 1 && i == 3) {
+                    usleep(200000);
+                    kill(0, SIGTERM);
+                }
+                for (;;)
+                    pause();
+            }
+            if (i == 0)
+                leader = c;
+            setpgid(c, leader);
+            kids[i] = c;
+        }
+        usleep(100000);
+        if (mode == 0)
+            kill(-leader, SIGTERM);
+        usleep(400000);
+        int dead = 0;
+        for (int i = 0; i < 4; i++) {
+            int st;
+            if (waitpid(kids[i], &st, WNOHANG) == kids[i] && WIFSIGNALED(st))
+                dead++;
+            else {
+                kill(kids[i], SIGKILL);
+                waitpid(kids[i], NULL, 0);
+            }
+        }
+        check(dead == 4, mode == 0 ? "kill(-pgid) reaches the whole group" : "kill(0) reaches the whole group, sender included");
+    }
+}
+
 static void test_sysfs_852(void) {
     section("/sys and more /proc files");
     char b[64] = "";
@@ -2115,6 +2153,7 @@ int main(int argc, char **argv) {
     test_sysfs_852();
     test_path_cache_852();
     test_hangups_852();
+    test_pgroup_854();
 
     printf("\n================ RESULT ================\n");
     printf("  PASS: %d    FAIL: %d\n", pass, fail);

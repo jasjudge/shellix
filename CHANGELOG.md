@@ -4,6 +4,8 @@ Changes made in this fork by [jasjudge](https://github.com/jasjudge), compared t
 
 ## Unreleased: ARM64
 
+- A signal to a process group (Ctrl-C, Ctrl-\, `kill -- -PGID`, `killpg`, `kill 0`, and the hangup when a window closes) only reached the group's leader and the leader's own children. `setpgid` added a process to the wrong group's list, so in a pipeline like `sleep 100 | sleep 100`, Ctrl-C ended only the first command and the shell hung, and background pipelines were left running after their window closed. An old bug from iSH.
+- `/proc/PID/status` shows `SigIgn` and `SigCgt` with the right bits (they were one place too far left).
 - Setting a file's owner or permissions to what they already are writes nothing to the filesystem database. tar, `cp -a` and package managers do that for every file, so extracting an archive makes half as many database commits.
 - An `open` racing an `unlink` of the same file could succeed and then give a file whose `fstat` failed with ENOENT, which Linux never does (about 1 run in 20 of the open/unlink race test, more often since deletes clean up in the same commit). The open now checks the file's entry once it holds the file, and fails with ENOENT if the delete came first.
 - Opening a file asks iOS one thing less: the details read right after opening only need the type, owner and permissions, which the filesystem database has.
