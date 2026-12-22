@@ -56,6 +56,11 @@ static const char ssh_config[] =
     "# Added by Shellix. If ssh-agent is running, it remembers a key after you type its\n"
     "# passphrase. Delete this file if you don't want that.\n"
     "AddKeysToAgent yes\n";
+// What builds before 838 wrote, when ssh-agent was started by default
+static const char ssh_config_1[] =
+    "# Added by Shellix. After you type the passphrase for a key, ssh-agent remembers it until\n"
+    "# Shellix is closed. Delete this file if you don't want that.\n"
+    "AddKeysToAgent yes\n";
 
 // The folder where Shellix keeps what it knows about this filesystem (its version, which
 // Alpine version, what it last wrote to /etc/apk/repositories, ...). It was /ish before
@@ -86,11 +91,13 @@ static void remove_ssh_agent_script(void) {
 // Makes ssh add keys to ssh-agent, if the user started it. This only happens once, so that changing or deleting the file
 // works. the ssh-agent file in the meta folder is 3 when all of this has been done. Before that, ssh-agent was started by default.
 static void FsInstallSshConfig(void) {
-    // It was called ish.conf before build 856; renamed if it wasn't changed
+    // It was called ish.conf before build 856. If it wasn't changed (it has the text
+    // of this build or of an older one), it's renamed, and gets this build's text.
     char old[256] = {};
     const char *old_path = "/etc/ssh/ssh_config.d/ish.conf";
-    if (read_file(old_path, old, sizeof(old) - 1) == (ssize_t) strlen(ssh_config) && strcmp(old, ssh_config) == 0)
-        generic_renameat(AT_PWD, old_path, AT_PWD, "/etc/ssh/ssh_config.d/shellix.conf", 0);
+    if (read_file(old_path, old, sizeof(old) - 1) > 0 && (strcmp(old, ssh_config) == 0 || strcmp(old, ssh_config_1) == 0) &&
+            generic_renameat(AT_PWD, old_path, AT_PWD, "/etc/ssh/ssh_config.d/shellix.conf", 0) == 0)
+        write_file("/etc/ssh/ssh_config.d/shellix.conf", ssh_config, strlen(ssh_config));
 
     char buf[10] = {};
     int version = 0;
