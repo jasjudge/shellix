@@ -2115,6 +2115,72 @@ static void test_rt_signal_order_855(void) {
         sigaction(sigs[i], &old[i], NULL);
 }
 
+// /proc/PID/cmdline and environ end with the last string's NUL, and fdinfo's
+// flags show O_LARGEFILE and close-on-exec, like Linux
+static int read_child_output(const char *path, char *const argv[], char *const envp[], char *out, int size) {
+    int p[2];
+    if (pipe(p) < 0)
+        return -1;
+    pid_t c = fork();
+    if (c == 0) {
+        dup2(p[1], 1);
+        execve(path, argv, envp);
+        _exit(127);
+    }
+    close(p[1]);
+    int n = 0, r;
+    while (n < size && (r = read(p[0], out + n, size - n)) > 0)
+        n += r;
+    close(p[0]);
+    waitpid(c, NULL, 0);
+    return n;
+}
+
+static long fdinfo_flags(int fd) {
+    char path[64], text[256] = {0};
+    snprintf(path, sizeof(path), "/proc/self/fdinfo/%d", fd);
+    int f = open(path, O_RDONLY);
+    if (f < 0)
+        return -1;
+    read(f, text, sizeof(text) - 1);
+    close(f);
+    char *flags = strstr(text, "flags:");
+    return flags ? strtol(flags + 6, NULL, 8) : -1;
+}
+
+static void test_proc_cmdline_fdinfo_855(void) {
+    char out[256];
+    char *argv[] = {"cat", "/proc/self/cmdline", NULL};
+    char *envp[] = {"A=1", "B=two", NULL};
+    int n = read_child_output("/bin/cat", argv, envp, out, sizeof(out));
+    check(n == 23 && memcmp(out, "cat\0/proc/self/cmdline\0", 23) == 0,
+            "/proc/self/cmdline ends with the last argument's NUL");
+    char *argv2[] = {"cat", "/proc/self/environ", NULL};
+    n = read_child_output("/bin/cat", argv2, envp, out, sizeof(out));
+    check(n == 10 && memcmp(out, "A=1\0B=two\0", 10) == 0,
+            "/proc/self/environ ends with the last variable's NUL");
+    char *empty[] = {NULL};
+    n = read_child_output("/bin/cat", argv2, empty, out, sizeof(out));
+    check(n == 0, "/proc/self/environ is empty with no environment");
+
+    // A file on disk and a /proc file keep their flags in different places
+    const char *paths[] = {"/etc/passwd", "/proc/self/cmdline"};
+    for (int i = 0; i < 2; i++) {
+        int fd = open(paths[i], O_RDONLY | O_CLOEXEC);
+        long flags = fdinfo_flags(fd);
+        int ok = flags >= 0 && (flags & O_CLOEXEC) && (flags & 0400000) && (flags & O_ACCMODE) == O_RDONLY;
+        fcntl(fd, F_SETFD, 0);
+        flags = fdinfo_flags(fd);
+        ok = ok && flags >= 0 && !(flags & O_CLOEXEC) && (flags & 0400000);
+        fcntl(fd, F_SETFD, FD_CLOEXEC);
+        flags = fdinfo_flags(fd);
+        ok = ok && flags >= 0 && (flags & O_CLOEXEC);
+        check(ok, i == 0 ? "fdinfo flags show O_LARGEFILE and follow close-on-exec (file)"
+                         : "fdinfo flags show O_LARGEFILE and follow close-on-exec (/proc file)");
+        close(fd);
+    }
+}
+
 // A signal to a process group reaches every member, not just the leader
 static void test_pgroup_854(void) {
     for (int mode = 0; mode < 2; mode++) {
@@ -2253,6 +2319,7 @@ int main(int argc, char **argv) {
     test_pgroup_854();
     test_prot_none_855();
     test_rt_signal_order_855();
+    test_proc_cmdline_fdinfo_855();
 
     printf("\n================ RESULT ================\n");
     printf("  PASS: %d    FAIL: %d\n", pass, fail);
