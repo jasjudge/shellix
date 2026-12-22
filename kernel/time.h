@@ -12,6 +12,9 @@ dword_t sys_stime(addr_t time);
 #define CLOCK_REALTIME_COARSE_ 5
 #define CLOCK_MONOTONIC_COARSE_ 6
 #define CLOCK_BOOTTIME_ 7
+#define CLOCK_REALTIME_ALARM_ 8
+#define CLOCK_BOOTTIME_ALARM_ 9
+#define CLOCK_TAI_ 11
 dword_t sys_clock_gettime(dword_t clock, addr_t tp);
 dword_t sys_clock_settime(dword_t clock, addr_t tp);
 dword_t sys_clock_getres(dword_t clock, addr_t res_addr);
