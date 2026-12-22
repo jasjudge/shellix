@@ -2303,6 +2303,110 @@ static void test_exec_scripts_855(void) {
     rmdir(dir);
 }
 
+// F_SETLKW that would wait forever (each process waits for a lock the other
+// holds, directly or around a longer cycle) gives EDEADLK, as on Linux,
+// instead of hanging both
+static int range_lock(int fd, int cmd, short type, off_t start) {
+    struct flock f = {.l_type = type, .l_whence = SEEK_SET, .l_start = start, .l_len = 10};
+    return fcntl(fd, cmd, &f);
+}
+
+static void deadlock_alarm(int sig) {
+    (void) sig;
+}
+
+// a child that locks hold, says so, then waits (F_SETLKW) for want and
+// exits 0 once it gets it
+static pid_t deadlock_child(const char *path, off_t hold, off_t want, int ready) {
+    pid_t c = fork();
+    if (c == 0) {
+        alarm(5);
+        int fd = open(path, O_RDWR);
+        if (range_lock(fd, F_SETLK, F_WRLCK, hold) < 0)
+            _exit(2);
+        write(ready, "x", 1);
+        _exit(range_lock(fd, F_SETLKW, F_WRLCK, want) == 0 ? 0 : 3);
+    }
+    return c;
+}
+
+static void test_lock_deadlock_855(void) {
+    char path[] = "/tmp/regress_deadlockXXXXXX";
+    int fd = mkstemp(path);
+    if (fd < 0)
+        return;
+    ftruncate(fd, 100);
+    struct sigaction sa = {.sa_handler = deadlock_alarm}, old;
+    sigaction(SIGALRM, &sa, &old);
+    int p[2];
+    pipe(p);
+    char x;
+
+    // two processes: the child holds [10,20) and waits for our [0,10)
+    range_lock(fd, F_SETLK, F_WRLCK, 0);
+    pid_t c = deadlock_child(path, 10, 0, p[1]);
+    read(p[0], &x, 1);
+    nap(0.2);
+    errno = 0;
+    check(range_lock(fd, F_SETLK, F_WRLCK, 10) < 0 && errno == EAGAIN, "F_SETLK on a held lock still gives EAGAIN");
+    alarm(3);
+    errno = 0;
+    int r = range_lock(fd, F_SETLKW, F_WRLCK, 10);
+    int e = errno;
+    alarm(0);
+    check(r < 0 && e == EDEADLK, "F_SETLKW that closes a cycle of two gives EDEADLK");
+    range_lock(fd, F_SETLK, F_UNLCK, 0);
+    int status = -1;
+    waitpid(c, &status, 0);
+    check(WIFEXITED(status) && WEXITSTATUS(status) == 0, "and the other process gets its lock once ours is gone");
+
+    // three processes: child 1 holds [10,20) and waits for [20,30), which
+    // child 2 holds while waiting for our [0,10)
+    range_lock(fd, F_SETLK, F_WRLCK, 0);
+    pid_t c2 = deadlock_child(path, 20, 0, p[1]);
+    read(p[0], &x, 1);
+    pid_t c1 = deadlock_child(path, 10, 20, p[1]);
+    read(p[0], &x, 1);
+    nap(0.2);
+    alarm(3);
+    errno = 0;
+    r = range_lock(fd, F_SETLKW, F_WRLCK, 10);
+    e = errno;
+    alarm(0);
+    check(r < 0 && e == EDEADLK, "F_SETLKW that closes a cycle of three gives EDEADLK");
+    range_lock(fd, F_SETLK, F_UNLCK, 0);
+    int s1 = -1, s2 = -1;
+    waitpid(c2, &s2, 0);
+    waitpid(c1, &s1, 0);
+    check(WIFEXITED(s1) && WEXITSTATUS(s1) == 0 && WIFEXITED(s2) && WEXITSTATUS(s2) == 0,
+            "and the others get their locks in turn");
+
+    // no cycle: waiting for a process that waits for someone else is fine
+    range_lock(fd, F_SETLK, F_WRLCK, 0);
+    c = deadlock_child(path, 10, 0, p[1]);
+    read(p[0], &x, 1);
+    nap(0.2);
+    pid_t c3 = fork();
+    if (c3 == 0) {
+        // waits for child c's [10,20), which waits for us: not a cycle
+        alarm(5);
+        int g = open(path, O_RDWR);
+        _exit(range_lock(g, F_SETLKW, F_WRLCK, 10) == 0 ? 0 : 3);
+    }
+    nap(0.3);
+    range_lock(fd, F_SETLK, F_UNLCK, 0);
+    int s3 = -1;
+    waitpid(c, &status, 0);
+    waitpid(c3, &s3, 0);
+    check(WIFEXITED(s3) && WEXITSTATUS(s3) == 0, "a chain without a cycle still waits and gets the lock");
+
+    sigaction(SIGALRM, &old, NULL);
+    close(p[0]);
+    close(p[1]);
+    close(fd);
+    unlink(path);
+}
+
 // A signal to a process group reaches every member, not just the leader
 static void test_pgroup_854(void) {
     for (int mode = 0; mode < 2; mode++) {
@@ -2440,6 +2544,7 @@ int main(int argc, char **argv) {
     test_hangups_852();
     test_pgroup_854();
     test_prot_none_855();
+    test_lock_deadlock_855();
     test_rt_signal_order_855();
     test_proc_cmdline_fdinfo_855();
     test_tty_line_keys_855();

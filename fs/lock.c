@@ -47,14 +47,86 @@ static void file_lock_delete(struct file_lock *lock) {
     free(lock);
 }
 
-static int file_lock_acquire(struct inode_data *inode, struct file_lock *request) {
+// Deadlock detection for F_SETLKW, like Linux's posix_locks_deadlock. Every
+// process sleeping in F_SETLKW is listed here with the owner of the lock it
+// waits for. Before sleeping, a request follows that chain: if it comes back
+// to the requester (A waits for B, B waits for A, on any files), sleeping
+// would never end, so the request gets EDEADLK instead. Only process locks
+// take part: OFD locks belong to open files, not to a waiting process, so
+// Linux leaves them out too.
+struct lock_waiter {
+    struct list waiters;
+    void *owner;
+    void *blocker; // NULL once woken, until it finds what blocks it now
+    struct inode_data *inode;
+};
+static struct list lock_waiters = LIST_INITIALIZER(lock_waiters);
+// taken inside an inode's lock, never the other way round
+static lock_t lock_waiters_lock = LOCK_INITIALIZER;
+// Linux's MAX_DEADLK_ITERATIONS: longer chains aren't followed
+#define MAX_DEADLK_ITERATIONS 10
+
+static void *lock_owner_waiting_for(void *owner) {
+    struct lock_waiter *waiter;
+    list_for_each_entry(&lock_waiters, waiter, waiters) {
+        if (waiter->owner == owner)
+            return waiter->blocker;
+    }
+    return NULL;
+}
+
+// Returns true if waiting for blocker would deadlock. Otherwise lists the
+// waiter (or updates who it waits for) and returns false.
+static bool file_lock_wait_deadlocks(struct lock_waiter *waiter, void *blocker) {
+    lock(&lock_waiters_lock);
+    bool deadlock = false;
+    void *owner = blocker;
+    for (int i = 0; owner != NULL && i < MAX_DEADLK_ITERATIONS; i++) {
+        if (owner == waiter->owner) {
+            deadlock = true;
+            break;
+        }
+        owner = lock_owner_waiting_for(owner);
+    }
+    if (!deadlock) {
+        waiter->blocker = blocker;
+        if (list_null(&waiter->waiters))
+            list_add(&lock_waiters, &waiter->waiters);
+    }
+    unlock(&lock_waiters_lock);
+    return deadlock;
+}
+
+// A lock on inode was released or shrunk: its waiters wake up and look
+// again, and until then they don't count as waiting for anyone (Linux
+// removes them from its blocked list when it wakes them)
+static void file_lock_wake(struct inode_data *inode) {
+    lock(&lock_waiters_lock);
+    struct lock_waiter *waiter;
+    list_for_each_entry(&lock_waiters, waiter, waiters) {
+        if (waiter->inode == inode)
+            waiter->blocker = NULL;
+    }
+    unlock(&lock_waiters_lock);
+    notify(&inode->posix_unlock);
+}
+
+static void file_lock_wait_done(struct lock_waiter *waiter) {
+    lock(&lock_waiters_lock);
+    if (!list_null(&waiter->waiters))
+        list_remove(&waiter->waiters);
+    unlock(&lock_waiters_lock);
+}
+
+static int file_lock_acquire(struct inode_data *inode, struct file_lock *request, void **blocker) {
     struct file_lock *lock;
 
     if (request->type != F_UNLCK_) {
         list_for_each_entry(&inode->posix_locks, lock, locks) {
-            if (file_locks_conflict(lock, request))
+            if (file_locks_conflict(lock, request)) {
+                *blocker = lock->owner;
                 return _EAGAIN;
-            // TODO check for deadlocks
+            }
         }
     }
 
@@ -102,7 +174,7 @@ static int file_lock_acquire(struct inode_data *inode, struct file_lock *request
             // ..::'' ''::.. ..::.. ''::'' :::... ...::: '''::: :::''' ::::::
 
             // every case here has the possibility of reducing the locking on some region
-            notify(&inode->posix_unlock);
+            file_lock_wake(inode);
 
             if (request->start > lock->start && request->end < lock->end) {
                 // lock sticks out on both ends, split
@@ -247,13 +319,20 @@ int fcntl_setlk(struct fd *fd, struct flock_ *flock, bool blocking, bool ofd) {
     int err = file_lock_from_flock(fd, flock, &request, ofd);
     if (err < 0)
         goto out;
-    while ((err = file_lock_acquire(inode, &request)) == _EAGAIN) {
+    struct lock_waiter waiter = {.owner = request.owner, .inode = inode};
+    void *blocker = NULL;
+    while ((err = file_lock_acquire(inode, &request, &blocker)) == _EAGAIN) {
         if (!blocking)
             break;
+        if (!ofd && file_lock_wait_deadlocks(&waiter, blocker)) {
+            err = _EDEADLK;
+            break;
+        }
         err = wait_for(&inode->posix_unlock, &inode->lock, NULL);
         if (err < 0)
             break;
     }
+    file_lock_wait_done(&waiter);
 out:
     unlock(&inode->lock);
     return err;
@@ -268,7 +347,7 @@ void file_lock_remove_owned_by(struct fd *fd, void *owner) {
     list_for_each_entry_safe(&inode->posix_locks, lock, tmp, locks) {
         if (lock->owner == owner) {
             file_lock_delete(lock);
-            notify(&inode->posix_unlock);
+            file_lock_wake(inode);
         }
     }
     unlock(&inode->lock);
