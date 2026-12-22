@@ -237,7 +237,7 @@ void flightlog_kernel_message(const char *line) {
         flightlog("kernel: %s", line);
 }
 
-// --- /proc/ish/log ---
+// --- /proc/shellix/log ---
 
 int flightlog_show(struct proc_data *buf, bool old) {
     if (log_fd < 0)

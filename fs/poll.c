@@ -83,7 +83,7 @@ static struct poll_fd *poll_find_fd(struct poll *poll, struct fd *fd, int fd_no)
     return NULL;
 }
 
-// [T-shellix-poll-spin-guard] Switches (see /proc/ish/poll_spin) and counters.
+// [T-shellix-poll-spin-guard] Switches (see /proc/shellix/poll_spin) and counters.
 static _Atomic bool poll_guard_regfile = true;
 static _Atomic bool poll_guard_hupedge = true;
 static _Atomic bool poll_guard_deadline = true;

@@ -26,10 +26,13 @@ shift $((OPTIND - 1))
 ONLY="$*"
 # The app gives the file name: version and build, iOS version, model code, date and time. Without the app
 # (an older Shellix), it's made from uname -v, without the model.
+# Shellix's own files: /proc/shellix, or /proc/ish in builds before 856
+P=/proc/shellix
+[ -e $P ] || P=/proc/ish
 APP_REPORT=no
-case $(cat /proc/ish/report 2>/dev/null) in Shellix_*.txt) APP_REPORT=yes ;; esac
+case $(cat $P/report 2>/dev/null) in Shellix_*.txt) APP_REPORT=yes ;; esac
 if [ -z "$OUT" ]; then
-    OUT=$(cat /proc/ish/report 2>/dev/null)
+    OUT=$(cat $P/report 2>/dev/null)
     case $OUT in Shellix_*.txt) ;; *)
         set -- $(uname -v)
         if [ "$1" = Shellix ] && [ "$4" = iOS ]; then
@@ -62,7 +65,7 @@ summary() {
     echo "$PASS passed, $FAIL failed, $SKIPPED skipped$1."
     echo "Results: $OUT"
     # for Settings → Debug Report (only in Shellix builds that have it)
-    if [ $APP_REPORT = yes ] && { printf '%s\n' "${OUT##*/}"; cat "$OUT"; } > /proc/ish/report 2>/dev/null; then
+    if [ $APP_REPORT = yes ] && { printf '%s\n' "${OUT##*/}"; cat "$OUT"; } > $P/report 2>/dev/null; then
         echo "You can also send it from Settings → Debug Report."
     fi
 }
@@ -171,7 +174,7 @@ log "kernel:    $(uname -r) $(uname -m)"
 log "alpine:    $(cat /etc/alpine-release 2>/dev/null)"
 log "cores:     $(nproc)"
 log "memory:    $(awk '/MemTotal/ {printf "%d MB", $2/1024}' /proc/meminfo)"
-log "precomp:   $(grep images: /proc/ish/jit 2>/dev/null)"
+log "precomp:   $(grep images: $P/jit 2>/dev/null)"
 log "contains:  the Shellix and iOS version, test results and their last lines of output; no personal information"
 log ""
 
@@ -191,7 +194,7 @@ check regress-path-cache 300 ', 0 failed' sh "$LIB/regress_path_cache.sh"
 check regress-exit-race 300 'PROC_RACE_OK' sh "$LIB/regress_proc_exit_race.sh"
 
 # --- programs
-check precompiled-code 10 'images: [1-9][0-9]* in use, 0 rejected' cat /proc/ish/jit
+check precompiled-code 10 'images: [1-9][0-9]* in use, 0 rejected' cat $P/jit
 check strace 120 'total' sh -c 'strace -f -c -o st.txt sh -c "ls / | wc -l" >/dev/null && tail -1 st.txt'
 check strace-change 60 '^42$' strace -o /dev/null -e inject=getuid:retval=42 /bin/busybox id -u
 check python 60 '^2d711642$' python3 -c 'import hashlib; print(hashlib.sha256(b"x").hexdigest()[:8])'

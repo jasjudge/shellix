@@ -388,7 +388,7 @@ int main(void) {
         check("counter back to zero", atomic_load(&anon_page_count) == 0);
     }
 
-    // [T-ish-anon-count-cow-predicate] The production failure: a fork of a
+    // [T-shellix-anon-count-cow-predicate] The production failure: a fork of a
     // PROT_NONE region charged the child for pages pt_unmap refuses to return.
     printf("\n[14] fork of a PROT_NONE cage must not leak (the Node bug)\n");
     {

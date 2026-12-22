@@ -21,7 +21,7 @@
 @property UIFontPickerViewController *fontPicker API_AVAILABLE(ios(13));
 @end
 
-char *previewString = "# cat /proc/ish/colors\r\n"
+char *previewString = "# cat /proc/shellix/colors\r\n"
 "\x1B[30m" "gYw" "\x1B[39m "
 "\x1B[31m" "gYw" "\x1B[39m "
 "\x1B[32m" "gYw" "\x1B[39m "

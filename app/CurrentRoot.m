@@ -57,6 +57,14 @@ static const char ssh_config[] =
     "# passphrase. Delete this file if you don't want that.\n"
     "AddKeysToAgent yes\n";
 
+// The folder where Shellix keeps what it knows about this filesystem (its version, which
+// Alpine version, what it last wrote to /etc/apk/repositories, ...). It was /ish before
+// build 856; FsMoveMetaFolder moves it. If that fails, the old one is used.
+static const char *meta_dir = "/shellix";
+static const char *meta_path(const char *name) {
+    return [NSString stringWithFormat:@"%s/%s", meta_dir, name].UTF8String;
+}
+
 // Don't replace something that was already there
 static bool write_new_file(const char *path, const char *contents) {
     char buf[1];
@@ -76,11 +84,17 @@ static void remove_ssh_agent_script(void) {
 }
 
 // Makes ssh add keys to ssh-agent, if the user started it. This only happens once, so that changing or deleting the file
-// works. /ish/ssh-agent is 3 when all of this has been done. Before that, ssh-agent was started by default.
+// works. the ssh-agent file in the meta folder is 3 when all of this has been done. Before that, ssh-agent was started by default.
 static void FsInstallSshConfig(void) {
+    // It was called ish.conf before build 856; renamed if it wasn't changed
+    char old[256] = {};
+    const char *old_path = "/etc/ssh/ssh_config.d/ish.conf";
+    if (read_file(old_path, old, sizeof(old) - 1) == (ssize_t) strlen(ssh_config) && strcmp(old, ssh_config) == 0)
+        generic_renameat(AT_PWD, old_path, AT_PWD, "/etc/ssh/ssh_config.d/shellix.conf", 0);
+
     char buf[10] = {};
     int version = 0;
-    if (read_file("/ish/ssh-agent", buf, sizeof(buf) - 1) > 0)
+    if (read_file(meta_path("ssh-agent"), buf, sizeof(buf) - 1) > 0)
         version = atoi(buf);
     if (version >= 3)
         return;
@@ -90,10 +104,10 @@ static void FsInstallSshConfig(void) {
         // ssh might not be installed yet
         generic_mkdirat(AT_PWD, "/etc/ssh", 0755);
         generic_mkdirat(AT_PWD, "/etc/ssh/ssh_config.d", 0755);
-        if (!write_new_file("/etc/ssh/ssh_config.d/ish.conf", ssh_config))
+        if (!write_new_file("/etc/ssh/ssh_config.d/shellix.conf", ssh_config))
             return;
     }
-    write_file("/ish/ssh-agent", "3\n", 2);
+    write_file(meta_path("ssh-agent"), "3\n", 2);
 }
 
 static const char la_script[] =
@@ -111,26 +125,26 @@ static const char color_script[] =
     "# terminals do. Delete this file if you don't want that.\n"
     "alias ls='ls --color=auto'\n";
 
-// Adds /etc/profile.d/color.sh once, so that deleting it works. /ish/color is whether it was done.
+// Adds /etc/profile.d/color.sh once, so that deleting it works. the color file in the meta folder is whether it was done.
 static void FsInstallColor(void) {
     char buf[4];
-    if (read_file("/ish/color", buf, sizeof(buf)) > 0)
+    if (read_file(meta_path("color"), buf, sizeof(buf)) > 0)
         return;
     if (write_new_file("/etc/profile.d/color.sh", color_script))
-        write_file("/ish/color", "1\n", 2);
+        write_file(meta_path("color"), "1\n", 2);
 }
 
 static const char keepalive_script[] =
     "#!/bin/sh\n"
     "# Added by Shellix. Keeps Shellix running in the background for a while, with iOS's\n"
-    "# continued processing (iOS 26 and later). See /proc/ish/keepalive.\n"
+    "# continued processing (iOS 26 and later). See /proc/shellix/keepalive.\n"
     "usage() {\n"
     "    echo 'usage: keepalive TIME   keep running in the background for TIME, like 30m, 2h, or 90s'\n"
     "    echo '                        (a plain number is minutes, at most 24h)'\n"
     "    echo '       keepalive        show whether it is on'\n"
     "    echo '       keepalive stop   stop early'\n"
     "}\n"
-    "file=/proc/ish/keepalive\n"
+    "file=/proc/shellix/keepalive\n"
     "case \"$1\" in\n"
     "    ''|status) cat \"$file\" ;;\n"
     "    stop) echo stop > \"$file\" && sleep 1 && cat \"$file\" ;;\n"
@@ -153,7 +167,7 @@ static const char keepalive_script[] =
 static const char *share_script =
     "#!/bin/sh\n"
     "# share FILE...: opens the share sheet with the files, to send them with AirDrop, Mail or\n"
-    "# Messages, or save them in the Files app. Added by Shellix (see /proc/ish/share).\n"
+    "# Messages, or save them in the Files app. Added by Shellix (see /proc/shellix/share).\n"
     "if [ $# -eq 0 ] || [ \"$1\" = -h ] || [ \"$1\" = --help ]; then\n"
     "    echo 'usage: share FILE...' >&2\n"
     "    echo 'Opens the share sheet with the files, to send them to another app or device.' >&2\n"
@@ -166,20 +180,20 @@ static const char *share_script =
     "    p=$(realpath \"$f\") || exit 1\n"
     "    list=\"$list$p\n\"\n"
     "done\n"
-    "if ! printf '%s' \"$list\" 2>/dev/null > /proc/ish/share; then\n"
+    "if ! printf '%s' \"$list\" 2>/dev/null > /proc/shellix/share; then\n"
     "    echo 'share: the share sheet could not be opened' >&2\n"
     "    exit 1\n"
     "fi\n";
 
 static const char open_script[] =
     "#!/bin/sh\n"
-    "# open LINK: opens a link in Safari, or in the app it belongs to. Added by Shellix (see /proc/ish/open).\n"
+    "# open LINK: opens a link in Safari, or in the app it belongs to. Added by Shellix (see /proc/shellix/open).\n"
     "if [ $# -ne 1 ] || [ \"$1\" = -h ] || [ \"$1\" = --help ]; then\n"
     "    echo 'usage: open LINK' >&2\n"
     "    echo 'Opens a link, like https://example.com, in Safari or the app it belongs to.' >&2\n"
     "    [ $# -ne 1 ] && exit 2 || exit 0\n"
     "fi\n"
-    "if ! printf '%s' \"$1\" 2>/dev/null > /proc/ish/open; then\n"
+    "if ! printf '%s' \"$1\" 2>/dev/null > /proc/shellix/open; then\n"
     "    echo \"open: $1 could not be opened; a link looks like https://example.com\" >&2\n"
     "    exit 1\n"
     "fi\n";
@@ -187,7 +201,7 @@ static const char open_script[] =
 static const char xclip_script[] =
     "#!/bin/sh\n"
     "# Added by Shellix. Works like xclip, but with the clipboard of iOS, for programs that use xclip to\n"
-    "# copy and paste. See /dev/clipboard, /proc/ish/clipboard and /proc/ish/clipboard.png.\n"
+    "# copy and paste. See /dev/clipboard, /proc/shellix/clipboard and /proc/shellix/clipboard.png.\n"
     "mode=in\n"
     "target=\n"
     "while [ $# -gt 0 ]; do\n"
@@ -203,11 +217,11 @@ static const char xclip_script[] =
     "    [ $# -gt 0 ] && shift\n"
     "done\n"
     "case \"$mode $target\" in\n"
-    "    'out TARGETS') echo TARGETS; exec cat /proc/ish/clipboard ;;\n"
+    "    'out TARGETS') echo TARGETS; exec cat /proc/shellix/clipboard ;;\n"
     "    'out image/png')\n"
-    "        if grep -q image/png /proc/ish/clipboard; then exec cat /proc/ish/clipboard.png; fi ;;\n"
+    "        if grep -q image/png /proc/shellix/clipboard; then exec cat /proc/shellix/clipboard.png; fi ;;\n"
     "    'out '|'out UTF8_STRING'|'out STRING'|'out TEXT'|'out text/plain'*)\n"
-    "        if grep -q UTF8_STRING /proc/ish/clipboard; then exec cat /dev/clipboard; fi ;;\n"
+    "        if grep -q UTF8_STRING /proc/shellix/clipboard; then exec cat /dev/clipboard; fi ;;\n"
     "    'in '|'in UTF8_STRING'|'in STRING'|'in TEXT'|'in text/plain'*) cat -- \"$@\" > /dev/clipboard; exit ;;\n"
     "esac\n"
     "echo \"Error: target ${target:-STRING} not available\" >&2\n"
@@ -216,7 +230,7 @@ static const char xclip_script[] =
 // Adds a command, unless there's already something with that name. If it's an older
 // version of the same script that wasn't changed, it's replaced.
 static void install_command_replacing(const char *path, const char *script, const char *old) {
-    char buf[1000];
+    char buf[8192];
     ssize_t n = read_file(path, buf, sizeof(buf));
     if (n != _ENOENT && !(old != NULL && n == (ssize_t) strlen(old) && memcmp(buf, old, n) == 0))
         return;
@@ -225,8 +239,11 @@ static void install_command_replacing(const char *path, const char *script, cons
     generic_setattrat(AT_PWD, path, make_attr(mode, 0755), true);
 }
 
+// Also replaces the same script from before build 856, which used /proc/ish (now a link
+// to /proc/shellix, so an old one that was changed still works)
 static void install_command(const char *path, const char *script) {
-    install_command_replacing(path, script, NULL);
+    NSString *old = [@(script) stringByReplacingOccurrencesOfString:@"/proc/shellix" withString:@"/proc/ish"];
+    install_command_replacing(path, script, [old isEqualToString:@(script)] ? NULL : old.UTF8String);
 }
 
 static void FsInstallCommands(void) {
@@ -237,10 +254,22 @@ static void FsInstallCommands(void) {
     install_command("/bin/xclip", xclip_script);
 }
 
+// Moves /ish, where builds before 856 kept the meta folder, to /shellix
+static void FsMoveMetaFolder(void) {
+    char buf[64];
+    if (read_file("/shellix/version", buf, sizeof(buf)) != _ENOENT)
+        return;
+    if (read_file("/ish/version", buf, sizeof(buf)) == _ENOENT)
+        return;
+    if (generic_renameat(AT_PWD, "/ish", AT_PWD, "/shellix", 0) < 0)
+        meta_dir = "/ish";
+}
+
 void FsInitialize(void) {
-    // /ish/version is the last shellix version that opened this root. Used to migrate the filesystem.
+    FsMoveMetaFolder();
+    // version (in the meta folder) is the last Shellix version that opened this root. Used to migrate the filesystem.
     char buf[1000];
-    ssize_t n = read_file("/ish/version", buf, sizeof(buf));
+    ssize_t n = read_file(meta_path("version"), buf, sizeof(buf));
     if (n >= 0) {
         NSString *currentVersion = NSBundle.mainBundle.infoDictionary[(__bridge NSString *) kCFBundleVersionKey];
         NSString *currentVersionFile = [NSString stringWithFormat:@"%@\n", currentVersion];
@@ -251,7 +280,7 @@ void FsInitialize(void) {
 
         version = nil;
 
-        n = read_file("/ish/apk-version", buf, sizeof(buf));
+        n = read_file(meta_path("apk-version"), buf, sizeof(buf));
         if (n >= 0) {
             NSString *version = [[NSString alloc] initWithBytesNoCopy:buf length:n encoding:NSUTF8StringEncoding freeWhenDone:NO];
             version = [version stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
@@ -268,7 +297,7 @@ void FsInitialize(void) {
 
         if (currentVersion.intValue > fs_shellix_version) {
             fs_shellix_version = currentVersion.intValue;
-            write_file("/ish/version", currentVersionFile.UTF8String, [currentVersionFile lengthOfBytesUsingEncoding:NSUTF8StringEncoding]);
+            write_file(meta_path("version"), currentVersionFile.UTF8String, [currentVersionFile lengthOfBytesUsingEncoding:NSUTF8StringEncoding]);
         }
     }
 }
@@ -283,7 +312,7 @@ bool FsNeedsRepositoryUpdate(void) {
 
 static NSString *const kRepositoriesPath = @"/etc/apk/repositories";
 // What Shellix last wrote to it, to find out if it's been changed
-static NSString *const kSavedRepositoriesPath = @"/ish/repositories";
+#define kSavedRepositoriesPath @(meta_path("repositories"))
 
 // Returns nil if there's no file. Sets failed if there is one, but it can't be read.
 static NSString *read_text(NSString *path, BOOL *failed) {
@@ -366,8 +395,8 @@ void FsUpdateRepositories(void) {
     FsUpdateOnlyRepositoriesFile();
     fs_shellix_apk_version = CURRENT_APK_VERSION;
     NSString *currentVersionFile = [NSString stringWithFormat:@"%d\n", fs_shellix_apk_version];
-    write_file("/ish/apk-version", currentVersionFile.UTF8String, [currentVersionFile lengthOfBytesUsingEncoding:NSUTF8StringEncoding]);
-    remove_directory("/ish/apk");
+    write_file(meta_path("apk-version"), currentVersionFile.UTF8String, [currentVersionFile lengthOfBytesUsingEncoding:NSUTF8StringEncoding]);
+    remove_directory(meta_path("apk"));
     dispatch_async(dispatch_get_main_queue(), ^{
         [NSNotificationCenter.defaultCenter postNotificationName:FsUpdatedNotification object:nil];
     });

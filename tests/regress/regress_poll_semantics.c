@@ -10,7 +10,7 @@
 //
 // Every case runs in a child under a watchdog and reports its measurements.
 // "FAIL" lines are semantic breaks; "NOTE" lines are measurements to compare
-// between the guards on and off (echo <guard> 0 > /proc/ish/poll_spin).
+// between the guards on and off (echo <guard> 0 > /proc/shellix/poll_spin).
 //
 // Build: aarch64-linux-musl-gcc -static -O0 -o pollsem regress_poll_semantics.c -lpthread
 // Run:   shellix -f <rootfs> /bin/sh -c 'cat >/tmp/pollsem; chmod +x /tmp/pollsem; /tmp/pollsem' < pollsem

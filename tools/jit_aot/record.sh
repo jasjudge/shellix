@@ -14,7 +14,7 @@
 # recording made after the JIT's code region filled up (gen.py checks that).
 # The image depends on the shellix that recorded it (gen.c, the pinned-register
 # conventions and the struct layouts the code loads from, summed up as the
-# "abi" of /proc/ish/jit; a Shellix build with another abi rejects the image) and on the
+# "abi" of /proc/shellix/jit; a Shellix build with another abi rejects the image) and on the
 # module's bytes: it is matched to the module by ELF build-id, wherever that
 # file is installed (by path for files without one), then block by block by
 # offset and instruction words. Record again after a Shellix build or package upgrade;

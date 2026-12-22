@@ -21,7 +21,7 @@ void FsUpdateOnlyRepositoriesFile(void);
 BOOL FsResetRepositories(void);
 void FsUpdateRepositories(void);
 
-/// An integer representing the current major version of the apk repositories. An upgrade will be run if the number in /ish/apk-version is smaller. After a successful upgrade, the newer number is copied into /ish/apk-version.
+/// An integer representing the current major version of the apk repositories. An upgrade will be run if the number in /shellix/apk-version is smaller. After a successful upgrade, the newer number is copied into /shellix/apk-version.
 /// To upgrade:
 /// - update the default rootfs to the same version, in gen_root.py
 /// - update gen_apk_repositories.py to generate the new version of /etc/apk/repositories

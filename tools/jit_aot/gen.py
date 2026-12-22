@@ -247,7 +247,7 @@ def main():
                     'versions of the module, matched block by block); default from the file name, '
                     '"" for none')
     ap.add_argument('--abi', help='abi of the Shellix build that recorded, for a recording made before the header had it '
-                    '(the "abi" of /proc/ish/jit in that same build)')
+                    '(the "abi" of /proc/shellix/jit in that same build)')
     ap.add_argument('--no-links', action='store_true', help='no static links between translations: a block '
                     'end enters its successor through the generic path, so it chains to any successor')
     args = ap.parse_args()

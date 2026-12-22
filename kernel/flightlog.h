@@ -7,7 +7,7 @@
 // is written to the file at once (iOS keeps what was written when it kills
 // an app), with the time. It has memory use every few seconds, kernel
 // messages, programs that crashed, and what the app was doing. Read it as
-// /proc/ish/log (and /proc/ish/log.old, the one before).
+// /proc/shellix/log (and /proc/shellix/log.old, the one before).
 
 // Opens shellix.log in `dir`, and notes whether the run before ended without
 // a "stop" line, that is, with a crash or killed by iOS.

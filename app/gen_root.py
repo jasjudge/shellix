@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generates root.tar.gz, the filesystem that gets installed when there isn't one yet.
 
-This is the official Alpine mini root filesystem, plus the files in /ish that make
+This is the official Alpine mini root filesystem, plus the files in /shellix that make
 the app manage /etc/apk/repositories and offer upgrades (see CurrentRoot.m).
 
 usage: gen_root.py <output>
@@ -48,13 +48,13 @@ def main():
                 data = io.BytesIO(MOTD)
             dst.addfile(member, data)
 
-        shellix = tarfile.TarInfo('./ish')
+        shellix = tarfile.TarInfo('./shellix')
         shellix.type = tarfile.DIRTYPE
         shellix.mode = 0o755
         dst.addfile(shellix)
         # If /etc/apk/repositories is the same as this, the app knows that nobody changed it
         for name, contents in [('version', ''), ('apk-version', apk_version() + '\n'), ('repositories', repositories)]:
-            file = tarfile.TarInfo(f'./ish/{name}')
+            file = tarfile.TarInfo(f'./shellix/{name}')
             file.mode = 0o644
             file.size = len(contents)
             dst.addfile(file, io.BytesIO(contents.encode()))

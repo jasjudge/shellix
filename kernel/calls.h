@@ -67,7 +67,7 @@ int_t sys_membarrier(int_t cmd, uint_t flags, int_t cpu_id);
 
 // ARM64-specific memory management syscalls
 dword_t sys_fadvise64(fd_t f, uint64_t offset, uint64_t len, dword_t advice);
-dword_t sys_mincore(addr_t addr, dword_t length, addr_t vec_addr);
+dword_t sys_mincore(addr_t addr, qword_t length, addr_t vec_addr);
 
 // file descriptor things
 #define LOCK_SH_ 1

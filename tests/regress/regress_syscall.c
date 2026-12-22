@@ -1,5 +1,5 @@
 #include <setjmp.h>
-// Regression tests for the fs/wait syscall fixes landed on fix/ish-issue-batch.
+// Regression tests for Shellix system call fixes.
 //
 // Each block below pins the observable behaviour of one bug so a future change
 // that reintroduces it fails here instead of in a user's shell. The comment on
@@ -2510,25 +2510,54 @@ static bool page_mapped(void *p) {
     return mincore(p, 4096, &v) == 0;
 }
 
+// Shellix's own files are in /proc/shellix; /proc/ish, their old place, is a
+// link to it so that scripts made for older versions keep working
+static void test_proc_shellix_856(void) {
+    char link[64] = {0};
+    struct stat st;
+    check(stat("/proc/shellix/version", &st) == 0, "/proc/shellix has Shellix's files");
+    check(readlink("/proc/ish", link, sizeof(link) - 1) == 7 && strcmp(link, "shellix") == 0,
+            "/proc/ish is a link to /proc/shellix");
+    check(stat("/proc/ish/version", &st) == 0, "old /proc/ish paths still work");
+}
+
+// mincore tells programs whether an address is mapped, like Linux
+static void test_mincore_855(void) {
+    unsigned char v[2];
+    char *m = mmap(NULL, 2 * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    m[0] = 1;
+    check(mincore(m, 2 * 4096, v) == 0 && v[0] == 1, "mincore on mapped memory");
+    munmap(m + 4096, 4096);
+    errno = 0;
+    check(mincore(m, 2 * 4096, v) < 0 && errno == ENOMEM, "mincore gives ENOMEM where nothing is mapped");
+    errno = 0;
+    check(mincore(m + 1, 1, v) < 0 && errno == EINVAL, "mincore gives EINVAL off a page boundary");
+    munmap(m, 4096);
+}
+
 static void test_mremap_fixed_855(void) {
     const size_t pg = 4096;
     int flags = MAP_PRIVATE | MAP_ANONYMOUS;
-    char *a = mmap(NULL, 3 * pg, PROT_READ | PROT_WRITE, flags, -1, 0);
+    // a is 5 pages, so that growing into it later only replaces this test's
+    // own pages (MREMAP_FIXED replaces whatever is there, like MAP_FIXED)
+    char *a = mmap(NULL, 5 * pg, PROT_READ | PROT_WRITE, flags, -1, 0);
     char *b = mmap(NULL, 6 * pg, PROT_READ | PROT_WRITE, flags, -1, 0);
     memset(a, 'a', 3 * pg);
+    memset(a + 3 * pg, 'x', 2 * pg);
     memset(b, 'b', 6 * pg);
     char *r = mremap(a, 3 * pg, 3 * pg, MREMAP_MAYMOVE | MREMAP_FIXED, b);
     bool moved = r == b;
     check(moved && b[0] == 'a' && b[3 * pg - 1] == 'a' && b[3 * pg] == 'b' && !page_mapped(a),
             "MREMAP_FIXED moves the pages to the address asked for");
     // b is now 3 moved pages, then 3 of its own; grow the moved ones back
-    // into a, where nothing is mapped now
+    // into a, replacing its last 2 pages
     r = moved ? mremap(b, 3 * pg, 5 * pg, MREMAP_MAYMOVE | MREMAP_FIXED, a) : MAP_FAILED;
     bool grown = r == a;
     check(grown && a[0] == 'a' && a[3 * pg - 1] == 'a' && a[3 * pg] == 0 && a[5 * pg - 1] == 0,
             "MREMAP_FIXED that grows keeps the data and adds zero pages");
     // (only unmap what this test mapped, whatever failed)
-    size_t a_len = grown ? 5 * pg : moved ? 0 : 3 * pg;
+    char *a_left = grown || !moved ? a : a + 3 * pg;
+    size_t a_len = grown || !moved ? 5 * pg : 2 * pg;
     errno = 0;
     check(mremap(b + 3 * pg, 3 * pg, 3 * pg, MREMAP_MAYMOVE | MREMAP_FIXED, b + 4 * pg) == MAP_FAILED && errno == EINVAL,
             "MREMAP_FIXED onto an overlapping range gives EINVAL");
@@ -2538,8 +2567,7 @@ static void test_mremap_fixed_855(void) {
     errno = 0;
     check(mremap(b + 3 * pg, pg, pg, MREMAP_MAYMOVE | MREMAP_FIXED, b + 1) == MAP_FAILED && errno == EINVAL,
             "MREMAP_FIXED to an unaligned address gives EINVAL");
-    if (a_len)
-        munmap(a, a_len);
+    munmap(a_left, a_len);
     munmap(b, 6 * pg);
 
     // a shared file mapping stays the same mapping when it moves
@@ -2717,6 +2745,8 @@ int main(int argc, char **argv) {
     test_hangups_852();
     test_pgroup_854();
     test_prot_none_855();
+    test_mincore_855();
+    test_proc_shellix_856();
     test_mremap_fixed_855();
     test_rt_signal_order_855();
     test_proc_cmdline_fdinfo_855();

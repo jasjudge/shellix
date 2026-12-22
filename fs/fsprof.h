@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <time.h>
 
-// Where the time of file operations goes, for /proc/ish/fsprof: path lookups,
+// Where the time of file operations goes, for /proc/shellix/fsprof: path lookups,
 // filesystem operations (create, delete, rename, stat, ...), and how much of
 // each was spent in the filesystem database. The rest of an operation is
 // mostly the iOS file calls. A clock read costs tens of nanoseconds, against

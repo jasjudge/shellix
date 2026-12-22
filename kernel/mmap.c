@@ -1046,7 +1046,7 @@ int_t sys_msync(addr_t UNUSED(addr), dword_t UNUSED(len), int_t UNUSED(flags)) {
 // the OTHER threads' next memory op gives the required guarantee. The
 // EXPEDITED variants are synchronous: the caller must observe all other
 // threads' prior accesses. We approximate this by a strong host fence; on the
-// ARM64/x86 hosts iSH targets this is a full DMB ISH / MFENCE, which — paired
+// ARM64 hosts Shellix runs on this is a full DMB ISH / MFENCE, which — paired
 // with the fact that reader threads re-load through the TLB with acquire
 // semantics — is sufficient. QUERY reports the commands we support.
 #define MEMBARRIER_CMD_QUERY                     0

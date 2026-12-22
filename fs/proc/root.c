@@ -200,6 +200,13 @@ static int proc_readlink_self(struct proc_entry *UNUSED(entry), char *buf) {
     return 0;
 }
 
+// /proc/ish was the old name of /proc/shellix, kept so that scripts and links
+// made for older versions keep working
+static int proc_readlink_ish(struct proc_entry *UNUSED(entry), char *buf) {
+    strcpy(buf, "shellix");
+    return 0;
+}
+
 static void proc_print_escaped(struct proc_data *buf, const char *str) {
     for (size_t i = 0; str[i]; i++) {
         switch (str[i]) {
@@ -432,13 +439,14 @@ struct proc_dir_entry proc_root_entries[] = {
     {"cpuinfo", .show = proc_show_cpuinfo},
     {"diskstats", .show = proc_show_diskstats},
     {"filesystems", .show = proc_show_filesystems},
-    {"ish", S_IFDIR, .children = &proc_shellix_children},
+    {"ish", S_IFLNK, .readlink = proc_readlink_ish},
     {"loadavg", .show = proc_show_loadavg},
     {"meminfo", .show = proc_show_meminfo},
     {"mounts", .show = proc_show_mounts},
     {"net", S_IFDIR, .children = &proc_net_children},
     {"partitions", .show = proc_show_partitions},
     {"self", S_IFLNK, .readlink = proc_readlink_self},
+    {"shellix", S_IFDIR, .children = &proc_shellix_children},
     {"stat", .show = proc_show_stat},
     {"swaps", .show = proc_show_swaps},
     {"sys", S_IFDIR, .children = &proc_sys_children},

@@ -12,7 +12,7 @@ static void removeFolder(NSURL *folder) {
     [NSFileManager.defaultManager removeItemAtURL:folder error:nil];
 }
 
-// Runs on the thread of the program that wrote to /proc/ish/share. It doesn't wait for the main
+// Runs on the thread of the program that wrote to /proc/shellix/share. It doesn't wait for the main
 // thread, which might be waiting for the kernel.
 static int share(const char *hostDir) {
     NSURL *folder = [NSURL fileURLWithPath:[NSString stringWithUTF8String:hostDir] isDirectory:YES];
@@ -42,7 +42,7 @@ static int share(const char *hostDir) {
     return 0;
 }
 
-// Runs on the thread of the program that wrote to /proc/ish/open, and doesn't wait for the main thread either
+// Runs on the thread of the program that wrote to /proc/shellix/open, and doesn't wait for the main thread either
 static int openLink(const char *link) {
     NSString *string = [NSString stringWithUTF8String:link];
     NSURL *url = string == nil ? nil : [NSURL URLWithString:string];

@@ -198,12 +198,18 @@ int do_umount(const char *point) {
     return mount_remove(mount);
 }
 
-// FIXME: this is shit
+// Whether a comma-separated option list (mount -o) has this option. A whole
+// option has to match: "ro" isn't in "rootfs". This used to stop on the first
+// comma when an option didn't match, and loop forever there.
 bool mount_param_flag(const char *info, const char *flag) {
+    size_t flag_len = strlen(flag);
     while (*info != '\0') {
-        if (strncmp(info, flag, strlen(flag)) == 0)
+        size_t len = strcspn(info, ",");
+        if (len == flag_len && strncmp(info, flag, len) == 0)
             return true;
-        info += strcspn(info, ",");
+        info += len;
+        if (*info == ',')
+            info++;
     }
     return false;
 }

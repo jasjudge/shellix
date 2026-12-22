@@ -310,7 +310,7 @@ void proc_printf(struct proc_data *buf, const char *format, ...) {
     int size = vsnprintf(data, sizeof(data), format, args);
     va_end(args);
     // vsnprintf returns the length the whole text needs: longer ones (e.g.
-    // /proc/ish/jit with many images) are formatted again on the heap instead
+    // /proc/shellix/jit with many images) are formatted again on the heap instead
     // of appending past the end of data
     if (size >= (int) sizeof(data)) {
         char *big = malloc((size_t) size + 1);

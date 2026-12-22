@@ -242,7 +242,7 @@ static ssize_t proc_shellix_write_keepalive(struct proc_entry *UNUSED(entry), st
 }
 
 // Copies one file from the guest into dir on the host. path is resolved like open() in the
-// process that writes to /proc/ish/share, so relative paths and all mounts work.
+// process that writes to /proc/shellix/share, so relative paths and all mounts work.
 static int share_copy(const char *path, const char *dir) {
     struct statbuf stat;
     int err = generic_statat(AT_PWD, path, &stat, true);

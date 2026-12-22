@@ -8,7 +8,7 @@
 NS_ASSUME_NONNULL_BEGIN
 
 // Test reports from shellix-test, for Settings → Debug Report. shellix-test reads the file name from
-// /proc/ish/report and writes its results there; the app keeps the latest one. Nothing is sent anywhere
+// /proc/shellix/report and writes its results there; the app keeps the latest one. Nothing is sent anywhere
 // unless the user sends the email.
 extern NSNotificationName const DebugReportUpdatedNotification;
 

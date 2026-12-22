@@ -20,7 +20,7 @@ reintroduces one of them fails here instead of in a user's shell.
 
 ```sh
 tests/regress/run.sh                          # against alpine-arm64-321 via -r
-tests/regress/run.sh -i build/ish -r myrootfs # pick binary / rootfs
+tests/regress/run.sh -i build/shellix -r myrootfs # pick binary / rootfs
 tests/regress/run.sh -m -f -r alpine-arm64-fakefs   # fakefs: runs the cp cases
 ```
 
@@ -68,7 +68,7 @@ aarch64-linux-musl-gcc -static -O0 -o <rootfs>/tmp/regress_syscall \
 | inode ref taken in open() (608530ba) | `generic_openat` held `inodes_lock` across a SQLite read; the naive "fstat outside the lock" reorder reintroduces the d57b6d26 open-vs-unlink race | `regress_open_unlink_race.c` |
 | mm unpublished under general_lock in do_exit | `/proc/<pid>/{cmdline,stat,statm,maps,mem}` readers took `mem->lock` on an mm that `do_exit` was destroying without `general_lock`: `mem_destroy` trapped on `pthread_rwlock_destroy`=EBUSY or the reader hit freed memory. Killed Shellix in <1s with a fork storm plus `ps`/`/proc` readers | `regress_proc_exit_race.sh` |
 
-All four run from `tests/regress/run_fs_perf.sh -i build-native/ish -r <fakefs rootfs> [-b]`,
+All four run from `tests/regress/run_fs_perf.sh -i build-native/shellix -r <fakefs rootfs> [-b]`,
 which works on a COPY of the rootfs so the meta.db orphan check is reproducible.
 
 ## poll waits woken for nothing (2026-10-08)
@@ -78,7 +78,7 @@ which works on a COPY of the rootfs so the meta.db orphan check is reproducible.
 | poll spin guards (T-shellix-poll-spin-guard) | A guest poll that wants only hangups (`events=0`, as the Rust runtime probes fds 0-2 before `main()`) registered the fd with kqueue `EVFILT_READ` + `NOTE_LOWAT=INT_MAX`. xnu ignores that low-water mark for regular files and clamps it to the buffer size for pipes, so a full pipe or a file with unread bytes fired forever while the guest check found nothing. With timeout 0 `poll_wait` never returned; otherwise it spun at 100% of a host core. `head -n 7604 big.py \| rg ...` hung (rg never read, head stayed blocked) and, backgrounded, got the app killed for its CPU budget. | `regress_poll_spurious.c` |
 
 `regress_poll_spurious.c` runs each case in a child under a 3 s watchdog and
-also checks CPU time inside timed waits. `/proc/ish/poll_spin` switches the four
+also checks CPU time inside timed waits. `/proc/shellix/poll_spin` switches the four
 guards (`regfile`, `hupedge`, `deadline`, `backoff`) off one by one, e.g.
-`echo hupedge 0 > /proc/ish/poll_spin`; with all four off the test must fail
+`echo hupedge 0 > /proc/shellix/poll_spin`; with all four off the test must fail
 (5 of 7 cases hang), which proves it catches the bug.

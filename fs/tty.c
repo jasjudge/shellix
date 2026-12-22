@@ -19,7 +19,10 @@ struct tty_driver *tty_drivers[256] = {
 lock_t ttys_lock = LOCK_INITIALIZER;
 
 struct tty *tty_alloc(struct tty_driver *driver, int type, int num) {
-    struct tty *tty = malloc(sizeof(struct tty));
+    // zeroed: fields not set below (like pty.packet_mode) used to start as
+    // whatever was in that memory, so a new terminal could be in packet mode
+    // and give an extra byte at the start of every read
+    struct tty *tty = calloc(1, sizeof(struct tty));
     if (tty == NULL)
         return NULL;
 

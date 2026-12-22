@@ -1765,21 +1765,40 @@ dword_t sys_fadvise64(fd_t f, uint64_t offset, uint64_t len, dword_t advice) {
 }
 
 // ARM64: mincore (syscall 232)
-// Determines which pages of a memory mapping are currently in RAM.
-// For our emulator, we just pretend all pages are in memory.
-dword_t sys_mincore(addr_t addr, dword_t length, addr_t vec_addr) {
-    STRACE("mincore(%#x, %u, %#x)", addr, length, vec_addr);
-
-    // Page size is 4096
-    size_t page_size = 4096;
-    size_t pages = (length + page_size - 1) / page_size;
-
-    // Write 1 (page in memory) for each page
-    for (size_t i = 0; i < pages; i++) {
-        unsigned char in_mem = 1;
-        if (user_put(vec_addr + i, in_mem))
-            return _EFAULT;
+// Like Linux: EINVAL for an address not on a page boundary, ENOMEM if part
+// of the range isn't mapped (programs use this to ask whether an address is
+// mapped), and for each page 1 if it's been used, 0 if it's only reserved.
+dword_t sys_mincore(addr_t addr, qword_t length, addr_t vec_addr) {
+    STRACE("mincore(%#llx, %llu, %#llx)", (unsigned long long) addr, (unsigned long long) length, (unsigned long long) vec_addr);
+    if (PGOFFSET(addr) != 0)
+        return _EINVAL;
+    if (length == 0)
+        return 0;
+    if (length > (qword_t) MEM_PAGES * PAGE_SIZE)
+        return _ENOMEM;
+    pages_t pages = PAGE_ROUND_UP(length);
+    if (PAGE(addr) + pages > MEM_PAGES)
+        return _ENOMEM;
+    unsigned char *vec = malloc(pages);
+    if (vec == NULL)
+        return _ENOMEM;
+    struct mem *mem = current->mem;
+    int err = 0;
+    read_wrlock(&mem->lock);
+    for (pages_t i = 0; i < pages; i++) {
+        page_t page = PAGE(addr) + i;
+        if (mem_pt(mem, page) != NULL)
+            vec[i] = 1;
+        else if (mem_find_reservation(mem, page) != NULL)
+            vec[i] = 0;
+        else {
+            err = _ENOMEM;
+            break;
+        }
     }
-
-    return 0;  // Success
+    read_wrunlock(&mem->lock);
+    if (err == 0 && user_write(vec_addr, vec, pages))
+        err = _EFAULT;
+    free(vec);
+    return err;
 }

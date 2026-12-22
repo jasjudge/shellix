@@ -2311,7 +2311,7 @@ static const struct aot_module **aot_images;
 static unsigned aot_nimages;
 static const struct aot_module *aot_rejected[64];   // registered, made with other conventions or layouts
 static unsigned aot_nrejected;
-static _Atomic bool aot_off;    // /proc/ish/jit "off": blocks compiled from now on skip the images
+static _Atomic bool aot_off;    // /proc/shellix/jit "off": blocks compiled from now on skip the images
 static bool aot_family = true;  // images also serve other versions of their module (SHELLIX_AOT_FAMILY=0: no)
 
 // Images register themselves from a constructor in their own object (see
@@ -2430,7 +2430,7 @@ static const struct aot_module *mod_image(int mod) {
                 mod_same[mod] |= 1ULL << i;
             else
                 mod_family[mod] |= 1ULL << i;
-            // shown in /proc/ish/jit: this build's image if there is one
+            // shown in /proc/shellix/jit: this build's image if there is one
             if (!mod_aot[mod] || (match == IMG_SAME && !(mod_same[mod] & ((1ULL << i) - 1))))
                 mod_aot[mod] = aot_images[i];
         }
@@ -3412,7 +3412,7 @@ int jit_control(const char *cmd, size_t len) {
     return -1;
 }
 
-// /proc/ish/jit: what runs and whether the AOT images are being used.
+// /proc/shellix/jit: what runs and whether the AOT images are being used.
 size_t jit_describe(char *buf, size_t size) {
     size_t n = 0;
 #define OUT(...) do { if (n < size) n += (size_t) snprintf(buf + n, size - n, __VA_ARGS__); } while (0)
@@ -3424,7 +3424,7 @@ size_t jit_describe(char *buf, size_t size) {
         OUT("code region: %.1f of %u MB used%s\n",
             (region_full ? REGION_SIZE : (size_t) region_used) / 1048576.0, REGION_SIZE >> 20,
             region_full ? " (full: blocks compiled since run as gadgets)" : "");
-    OUT("AOT: %s (echo on|off > /proc/ish/jit; affects blocks compiled afterwards, i.e. new processes)\n",
+    OUT("AOT: %s (echo on|off > /proc/shellix/jit; affects blocks compiled afterwards, i.e. new processes)\n",
         aot_off ? "off" : "on");
     OUT("blocks translated or looked up: %llu, AOT installs: %llu (moved: %llu, with pc-relative immediates "
         "fixed: %llu, slot taken elsewhere: %llu), reused: %llu\n", (unsigned long long) st_blocks,

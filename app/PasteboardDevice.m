@@ -260,7 +260,7 @@ struct dev_ops clipboard_dev = {
     .fd.fsync = clipboard_write_sync,
 };
 
-#pragma mark Files in /proc/ish
+#pragma mark Files in /proc/shellix
 
 static bool has_image(void) {
     @autoreleasepool {
@@ -381,7 +381,7 @@ NSString *ClipboardFilePath(uid_t_ uid) {
     if (extension == nil)
         return nil;
     NSString *name = [@"clipboard." stringByAppendingString:extension];
-    NSString *target = [@"/proc/ish" stringByAppendingPathComponent:name];
+    NSString *target = [@"/proc/shellix" stringByAppendingPathComponent:name];
 
     struct task *old_current = current;
     lock(&pids_lock);
