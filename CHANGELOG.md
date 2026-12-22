@@ -4,6 +4,7 @@ Changes made in this fork by [jasjudge](https://github.com/jasjudge), compared t
 
 ## Unreleased: ARM64
 
+- More of Linux's line editing for programs that read whole lines (`cat`, `read` without readline, `python3 -c "input()"`, password prompts): Ctrl-W erases the last word, Ctrl-V makes the next key a plain character (so it isn't a signal, an erase or a translated Return), and with `stty iutf8` Backspace erases a whole UTF-8 character instead of one of its bytes. Ctrl-W and Ctrl-V went into the line as characters.
 - A burst of connections to a busy server no longer loses some of them. iOS caps a listening socket's queue at 128 whatever backlog the program asks for, and resets connections when it's full (Linux keeps up to 4096 and lets clients retry), so 300 requests at once to a Node server lost 5-37% with ECONNRESET or ETIMEDOUT. Now a host thread accepts connections to listening TCP sockets as they arrive, into a queue as long as the backlog the program asked for (`fs/acceptq.c`). On the Mac: Node, 300 parallel requests, 170 -> 300 answered.
 - The built-in commands (gzip, gunzip, zcat, grep, sort, the checksums and others) are also used when started as `busybox gzip ...`: that form ran the slower busybox code, about 20 times slower for `gzip -d` on the iPhone.
 - Shellix raises its own iOS limit on open files when it starts (to `kern.maxfilesperproc`). All programs share that limit, so one program holding about 2,400 files made `open`, `pipe` and `socket` fail with EMFILE in every other program, including the shell. The change is written to `/proc/ish/log`.
@@ -440,6 +441,7 @@ Changes made in this fork by [jasjudge](https://github.com/jasjudge), compared t
 - `fs/stat.h`
 - `fs/tmp.c`
 - `fs/tty.c`
+- `fs/tty.h`
 - `fs/videoenc.c`
 - `fs/videoenc.h`
 - `ish-gdb.gdb` (renamed to `shellix-gdb.gdb`)

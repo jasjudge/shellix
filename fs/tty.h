@@ -54,6 +54,7 @@ struct termios_ {
 #define IGNCR_ (1 << 7)
 #define ICRNL_ (1 << 8)
 #define IXON_ (1 << 10)
+#define IUTF8_ (1 << 14)
 
 #define OPOST_ (1 << 0)
 #define ONLCR_ (1 << 2)
@@ -116,6 +117,8 @@ struct tty {
     // are created by EOL and EOF characters. You can't backspace past a flag.
     bool buf_flag[TTY_BUF_SIZE];
     size_t bufsize;
+    // the last input character was VLNEXT, so the next one is taken literally
+    bool lnext;
     uint8_t packet_flags;
     cond_t produced;
     cond_t consumed;
