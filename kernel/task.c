@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -246,6 +247,15 @@ void task_run_current(void) {
 }
 
 static void *task_thread(void *vtask) {
+    // A thread starts with the signal mask of the thread that made it. Since
+    // new windows start their shell on a GCD worker thread, which blocks every
+    // signal, all of that window's programs blocked SIGUSR1, the signal that
+    // interrupts a host wait when a guest signal arrives: nothing could end a
+    // program waiting in read, poll, select or pause, not even SIGKILL. The
+    // main thread's mask, which they used to inherit, is empty.
+    sigset_t none;
+    sigemptyset(&none);
+    pthread_sigmask(SIG_SETMASK, &none, NULL);
     current = vtask;
     lock(&pids_lock);
     current->cpu_thread = pthread_self();

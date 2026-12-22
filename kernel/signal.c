@@ -924,7 +924,36 @@ int_t sys_rt_sigtimedwait(addr_t set_addr, addr_t info_addr, addr_t timeout_addr
     return info.sig;
 }
 
+// A signal sent to a process (kill, killpg) can be taken by any of its threads
+// that doesn't block it, like on Linux. It used to go to the thread it was
+// addressed to, usually the main one, and wait there forever if that thread
+// blocked it, which is how many programs (and Go, Java and glibc's timers)
+// arrange for one thread to handle signals. pids_lock must be held.
+static struct task *signal_target_thread(struct task *task, int sig) {
+    if (!signal_is_blockable(sig) || task->sighand == NULL)
+        return task;
+    struct task *target = task;
+    lock(&task->sighand->lock);
+    if (sigset_has(task->blocked & ~task->waiting, sig) || task->exiting || task->zombie) {
+        struct task *thread;
+        list_for_each_entry(&task->group->threads, thread, group_links) {
+            if (thread->exiting || thread->zombie || thread->sighand != task->sighand)
+                continue;
+            if (!sigset_has(thread->blocked & ~thread->waiting, sig)) {
+                target = thread;
+                break;
+            }
+        }
+    }
+    unlock(&task->sighand->lock);
+    return target;
+}
+
+static int kill_task_or_thread(struct task *task, dword_t sig, bool whole_process);
 static int kill_task(struct task *task, dword_t sig) {
+    return kill_task_or_thread(task, sig, true);
+}
+static int kill_task_or_thread(struct task *task, dword_t sig, bool whole_process) {
     if (!superuser() &&
             current->uid != task->uid &&
             current->uid != task->suid &&
@@ -947,6 +976,8 @@ static int kill_task(struct task *task, dword_t sig) {
         .kill.pid = current->pid,
         .kill.uid = current->uid,
     };
+    if (whole_process && sig != 0)
+        task = signal_target_thread(task, sig);
     send_signal(task, sig, info);
     return 0;
 }
@@ -981,7 +1012,7 @@ static int kill_everything(dword_t sig) {
     return err;
 }
 
-static int do_kill(pid_t_ pid, dword_t sig, pid_t_ tgid) {
+static int do_kill(pid_t_ pid, dword_t sig, pid_t_ tgid, bool thread_only) {
     STRACE("kill(%d, %d)", pid, sig);
     if (sig >= NUM_SIGS)
         return _EINVAL;
@@ -1008,7 +1039,8 @@ static int do_kill(pid_t_ pid, dword_t sig, pid_t_ tgid) {
             return _ESRCH;
         }
 
-        err = kill_task(task, sig);
+        // tkill and tgkill name one thread; kill names the process
+        err = kill_task_or_thread(task, sig, !thread_only);
     }
 
     unlock(&pids_lock);
@@ -1016,17 +1048,17 @@ static int do_kill(pid_t_ pid, dword_t sig, pid_t_ tgid) {
 }
 
 dword_t sys_kill(pid_t_ pid, dword_t sig) {
-    return do_kill(pid, sig, 0);
+    return do_kill(pid, sig, 0, false);
 }
 dword_t sys_tgkill(pid_t_ tgid, pid_t_ tid, dword_t sig) {
     if (tid <= 0 || tgid <= 0)
         return _EINVAL;
-    return do_kill(tid, sig, tgid);
+    return do_kill(tid, sig, tgid, true);
 }
 dword_t sys_tkill(pid_t_ tid, dword_t sig) {
     if (tid <= 0)
         return _EINVAL;
-    return do_kill(tid, sig, 0);
+    return do_kill(tid, sig, 0, true);
 }
 
 static int_t sigqueue_task(pid_t_ tgid, pid_t_ pid, int_t sig, addr_t info_addr) {

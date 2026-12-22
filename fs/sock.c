@@ -819,7 +819,15 @@ int_t sys_listen(fd_t sock_fd, int_t backlog) {
     struct fd *sock = sock_getfd(sock_fd);
     if (sock == NULL)
         return _EBADF;
-    int err = listen(sock->real_fd, backlog);
+    // When the queue overflows, Linux drops the new connection's handshake and
+    // the client tries again, but XNU resets it, so a burst of connections
+    // to a busy server (200 at once to a backlog of 100) failed now and then
+    // with ECONNRESET. A longer host queue avoids that; small backlogs are
+    // kept, since some programs and tests rely on them.
+    int real_backlog = backlog;
+    if (backlog >= 64 && backlog < 1024)
+        real_backlog = backlog * 4 < 1024 ? backlog * 4 : 1024;
+    int err = listen(sock->real_fd, real_backlog);
     if (err < 0)
         return errno_map();
     sock->socket.listening = true;
