@@ -76,7 +76,7 @@ static NSString *const TerminalUUID = @"TerminalUUID";
 }
 
 - (void)sceneDidDisconnect:(UIScene *)scene {
-    flightlog("window %s: let go by iOS, %d windows left", scene_name(scene.session), connected_scenes() - 1);
+    flightlog("window %s: let go by iOS (it can still come back), %d windows left", scene_name(scene.session), connected_scenes());
 }
 
 - (void)sceneDidEnterBackground:(UIScene *)scene {
