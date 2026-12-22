@@ -104,7 +104,7 @@ if shellix_jit
 endif
 
 libfakefs = library('fakefs',
-    ['fs/fake-db.c', 'fs/fake-migrate.c', 'fs/fake-rebuild.c'],
+    ['fs/fake-db.c', 'fs/fake-migrate.c', 'fs/fake-rebuild.c', 'fs/fsprof.c'],
     include_directories: includes,
     dependencies: sqlite3)
 
@@ -165,7 +165,6 @@ src = [
     'fs/proc/net.c',
     'fs/proc/root.c',
     'fs/proc/sys.c',
-    'fs/fsprof.c',
     'fs/proc/pid.c',
 
     'fs/dyndev.c',

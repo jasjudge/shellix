@@ -4,6 +4,8 @@
 #include <sqlite3.h>
 #include "fs/fix_path.h"
 #include "misc.h"
+#include <stdatomic.h>
+#include <stdbool.h>
 
 struct fakefs_db {
     sqlite3 *db;
@@ -44,6 +46,13 @@ struct fakefs_db {
 // Set by the Files extension: after each write it commits, it tells the app,
 // which empties its cache. Changes made by the app itself keep it up to date.
 extern bool fake_db_announce_changes;
+
+// Set while the app is in the background: the background journal copy waits,
+// so it never holds a lock on the database (in the shared app group folder)
+// when iOS pauses the app, which iOS punishes by ending it (0xdead10cc).
+// Commits still copy the journal themselves if it gets very large.
+extern _Atomic bool fake_db_in_background;
+void fake_db_set_background(bool background);
 
 int fake_db_init(struct fakefs_db *fs, const char *db_path, int root_fd);
 int fake_db_deinit(struct fakefs_db *fs);

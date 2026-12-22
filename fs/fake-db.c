@@ -627,6 +627,11 @@ static void checkpointer_note_write(struct fakefs_db *fs) {
     pthread_mutex_unlock(&cp->lock);
 }
 
+_Atomic bool fake_db_in_background = false;
+void fake_db_set_background(bool background) {
+    atomic_store(&fake_db_in_background, background);
+}
+
 static void *checkpointer_thread(void *arg) {
     struct fake_checkpointer *cp = arg;
     pthread_setname_np("fakefs checkpoint");
@@ -649,6 +654,13 @@ static void *checkpointer_thread(void *arg) {
             ;
         if (cp->stop || db == NULL)
             continue;
+        if (atomic_load(&fake_db_in_background)) {
+            // try again later; dirty stays set
+            clock_gettime(CLOCK_REALTIME, &until);
+            until.tv_sec += 5;
+            pthread_cond_timedwait(&cp->wake, &cp->lock, &until);
+            continue;
+        }
         cp->dirty = false;
         pthread_mutex_unlock(&cp->lock);
         int log_frames = 0, done_frames = 0;

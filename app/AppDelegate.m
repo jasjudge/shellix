@@ -35,6 +35,7 @@
 #include <stdatomic.h>
 #include <sys/utsname.h>
 #include "kernel/flightlog.h"
+#include "fs/fake-db.h"
 #include "fs/dyndev.h"
 #include "fs/videoenc.h"
 #include "fs/devices.h"
@@ -399,10 +400,12 @@ void NetworkReachabilityCallback(SCNetworkReachabilityRef target, SCNetworkReach
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     [center addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
         atomic_store(&appInBackground, true);
+        fake_db_set_background(true);
         flightlog("app: went to the background");
     }];
     [center addObserverForName:UIApplicationWillEnterForegroundNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
         atomic_store(&appInBackground, false);
+        fake_db_set_background(false);
         flightlog("app: back on screen");
     }];
     [center addObserverForName:UIApplicationDidReceiveMemoryWarningNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
