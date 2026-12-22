@@ -34,7 +34,8 @@ static void proc_put_task(struct task *UNUSED(task)) {
     unlock(&pids_lock);
 }
 
-static void count_pages(struct task *task, unsigned long *total, unsigned long *resident, unsigned long *shared);
+
+static void entry_pages(struct proc_entry *entry, unsigned long *total, unsigned long *resident, unsigned long *shared);
 
 // Clock ticks (USER_HZ, 100 a second), what /proc uses for times
 static unsigned long timeval_ticks(struct timeval_ t) {
@@ -55,6 +56,8 @@ static char task_state(struct task *task) {
 // `thread`: /proc/PID/task/TID/stat, with the CPU time of that thread only.
 // Everywhere else the times are the whole process's, like on Linux.
 static int stat_show(struct proc_entry *entry, struct proc_data *buf, bool thread) {
+    unsigned long total_pages, resident_pages, shared_pages;
+    entry_pages(entry, &total_pages, &resident_pages, &shared_pages);
     struct task *task = proc_get_task(entry);
     if (task == NULL)
         return _ESRCH;
@@ -62,8 +65,6 @@ static int stat_show(struct proc_entry *entry, struct proc_data *buf, bool threa
     char state = task_state(task);
     struct rusage_ rusage = thread ? rusage_get_task(task) : rusage_get_tgroup(task->group);
     lock(&task->general_lock);
-    unsigned long total_pages, resident_pages, shared_pages;
-    count_pages(task, &total_pages, &resident_pages, &shared_pages);
     lock(&task->group->lock);
     lock(&task->sighand->lock);
     struct rusage_ children = thread ? (struct rusage_) {} : task->group->children_rusage;
@@ -188,9 +189,8 @@ static void rss_run_flush(struct rss_run *run, unsigned long *resident, unsigned
 
 // Count mapped pages by walking the page table. Must hold general_lock, which is
 // what keeps task->mem alive (do_exit unpublishes the mm under it).
-static void count_pages(struct task *task, unsigned long *total, unsigned long *resident, unsigned long *shared) {
+static void count_mem_pages(struct mem *mem, unsigned long *total, unsigned long *resident, unsigned long *shared) {
     *total = *resident = *shared = 0;
-    struct mem *mem = task->mem;
     if (mem == NULL)
         return;
     read_wrlock(&mem->lock);
@@ -218,9 +218,38 @@ static void count_pages(struct task *task, unsigned long *total, unsigned long *
     read_wrunlock(&mem->lock);
 }
 
-// for kernel/flightlog.c
-void proc_count_pages(struct task *task, unsigned long *total, unsigned long *resident, unsigned long *shared) {
-    count_pages(task, total, resident, shared);
+// A process's memory, with a reference so its pages can be counted without
+// pids_lock: counting a big program (mincore over its whole address space)
+// takes tens of milliseconds on the iPhone, and every getppid, fork and
+// signal waited that long for pids_lock (once a second while the crash log
+// sampled memory, and on every /proc/PID read by ps and top). NULL if none.
+struct mm *proc_pid_mm(pid_t_ pid) {
+    lock(&pids_lock);
+    struct task *task = pid_get_task(pid);
+    struct mm *mm = NULL;
+    if (task != NULL && !task->exiting && task->group != NULL) {
+        lock(&task->general_lock);
+        mm = task->mm;
+        if (mm != NULL)
+            mm_retain(mm);
+        unlock(&task->general_lock);
+    }
+    unlock(&pids_lock);
+    return mm;
+}
+
+void proc_count_mm(struct mm *mm, unsigned long *total, unsigned long *resident, unsigned long *shared) {
+    count_mem_pages(&mm->mem, total, resident, shared);
+}
+
+// Counts the pages of a /proc entry's process before pids_lock is taken
+static void entry_pages(struct proc_entry *entry, unsigned long *total, unsigned long *resident, unsigned long *shared) {
+    *total = *resident = *shared = 0;
+    struct mm *mm = proc_pid_mm(entry->pid);
+    if (mm == NULL)
+        return;
+    proc_count_mm(mm, total, resident, shared);
+    mm_release(mm);
 }
 
 static int proc_pid_statm_show(struct proc_entry *entry, struct proc_data *buf) {
@@ -234,9 +263,8 @@ static int proc_pid_statm_show(struct proc_entry *entry, struct proc_data *buf) 
     unsigned long total;    // total program size (VmSize, in pages)
     unsigned long resident; // resident set size (VmRSS, in pages)
     unsigned long shared;   // resident shared pages
-    lock(&task->general_lock);
-    count_pages(task, &total, &resident, &shared);
-    unlock(&task->general_lock);
+    proc_put_task(task);
+    entry_pages(entry, &total, &resident, &shared);
 
     proc_printf(buf, "%lu ", total);    // total program size
     proc_printf(buf, "%lu ", resident); // resident set size
@@ -247,7 +275,6 @@ static int proc_pid_statm_show(struct proc_entry *entry, struct proc_data *buf) 
     proc_printf(buf, "%lu ", 0);        // dirty (always 0 since linux 2.6)
     proc_printf(buf, "\n");
 
-    proc_put_task(task);
     return 0;
 }
 
@@ -320,12 +347,12 @@ static int proc_pid_environ_show(struct proc_entry *entry, struct proc_data *buf
 }
 
 static int proc_pid_status_show(struct proc_entry *entry, struct proc_data *buf) {
+    unsigned long total, resident, shared;
+    entry_pages(entry, &total, &resident, &shared);
     struct task *task = proc_get_task(entry);
     if (task == NULL)
         return _ESRCH;
     lock(&task->general_lock);
-    unsigned long total, resident, shared;
-    count_pages(task, &total, &resident, &shared);
     lock(&task->group->lock);
     lock(&task->sighand->lock);
 
@@ -469,11 +496,11 @@ static int proc_pid_oom_score_adj_show(struct proc_entry *entry, struct proc_dat
 // Like Linux: the share of memory used, in thousandths, plus oom_score_adj.
 // The one with the highest is what the out-of-memory killer picks.
 static int proc_pid_oom_score_show(struct proc_entry *entry, struct proc_data *buf) {
+    unsigned long total, resident, shared;
+    entry_pages(entry, &total, &resident, &shared);
     struct task *task = proc_get_task(entry);
     if (task == NULL)
         return _ESRCH;
-    unsigned long total, resident, shared;
-    count_pages(task, &total, &resident, &shared);
     int adj = task->group->oom_score_adj;
     proc_put_task(task);
     uint64_t limit, available;

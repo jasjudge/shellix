@@ -10,6 +10,7 @@
 #include <unistd.h>
 #include "kernel/errno.h"
 #include "kernel/flightlog.h"
+#include "kernel/mm.h"
 #include "kernel/task.h"
 #include "fs/proc.h"
 #include "util/sync.h"
@@ -117,7 +118,8 @@ void flightlog_open(const char *dir, const char *version) {
 
 // --- memory ---
 
-void proc_count_pages(struct task *task, unsigned long *total, unsigned long *resident, unsigned long *shared);
+struct mm *proc_pid_mm(pid_t_ pid);
+void proc_count_mm(struct mm *mm, unsigned long *total, unsigned long *resident, unsigned long *shared);
 
 struct top_process {
     pid_t_ pid;
@@ -132,6 +134,12 @@ void flightlog_sample(uint64_t footprint, uint64_t available, const char *why, c
     struct top_process top[3] = {};
     unsigned processes = 0, threads = 0;
     unsigned long guest_resident = 0;
+    // Which processes there are, under pids_lock; their memory is counted
+    // after it's let go (see proc_pid_mm)
+    struct top_process *procs = calloc(MAX_PID + 1, sizeof(*procs));
+    if (procs == NULL)
+        return;
+    unsigned nprocs = 0;
     lock(&pids_lock);
     for (pid_t_ pid = 1; pid <= MAX_PID; pid++) {
         struct task *task = pid_get_task(pid);
@@ -141,13 +149,21 @@ void flightlog_sample(uint64_t footprint, uint64_t available, const char *why, c
         if (task->pid != task->tgid)
             continue;
         processes++;
+        procs[nprocs].pid = pid;
+        memcpy(procs[nprocs].comm, task->comm, sizeof(procs[nprocs].comm));
+        procs[nprocs].comm[sizeof(procs[nprocs].comm) - 1] = '\0';
+        nprocs++;
+    }
+    unlock(&pids_lock);
+    for (unsigned n = 0; n < nprocs; n++) {
+        struct mm *mm = proc_pid_mm(procs[n].pid);
+        if (mm == NULL)
+            continue;
         unsigned long total, resident, shared;
-        lock(&task->general_lock);
-        proc_count_pages(task, &total, &resident, &shared);
-        struct top_process p = {.pid = pid, .resident = resident};
-        memcpy(p.comm, task->comm, sizeof(p.comm));
-        p.comm[sizeof(p.comm) - 1] = '\0';
-        unlock(&task->general_lock);
+        proc_count_mm(mm, &total, &resident, &shared);
+        mm_release(mm);
+        struct top_process p = procs[n];
+        p.resident = resident;
         guest_resident += resident;
         for (int i = 0; i < 3; i++) {
             if (p.resident > top[i].resident) {
@@ -157,7 +173,7 @@ void flightlog_sample(uint64_t footprint, uint64_t available, const char *why, c
             }
         }
     }
-    unlock(&pids_lock);
+    free(procs);
 
     char tops[256] = "";
     size_t len = 0;

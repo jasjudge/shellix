@@ -92,7 +92,8 @@ bool shellix_get_memory_status(uint64_t *limit_bytes, uint64_t *avail_bytes) {
     return true;
 }
 
-void proc_count_pages(struct task *task, unsigned long *total, unsigned long *resident, unsigned long *shared);
+struct mm *proc_pid_mm(pid_t_ pid);
+void proc_count_mm(struct mm *mm, unsigned long *total, unsigned long *resident, unsigned long *shared);
 
 void shellix_oom_check(void) {
     if (!shellix_footprint_mode() || atomic_load(&shellix_mem_state_v) != SHELLIX_MEM_BRAKE)
@@ -110,27 +111,37 @@ void shellix_oom_check(void) {
     long limit_pages = (long) (limit / PAGE_SIZE);
 
     // Linux's score: memory used, plus oom_score_adj thousandths of all memory
-    lock(&pids_lock);
-    struct task *victim = NULL;
+    // memory is counted without pids_lock (see proc_pid_mm), then the
+    // victim is looked up again under it
+    pid_t_ victim_pid = 0;
     long victim_score = 0;
     unsigned long victim_resident = 0;
     for (pid_t_ pid = 2; pid <= MAX_PID; pid++) { // never init
+        lock(&pids_lock);
         struct task *task = pid_get_task(pid);
-        if (task == NULL || task->pid != task->tgid || task->exiting || task->zombie)
+        bool candidate = task != NULL && task->pid == task->tgid && !task->exiting && !task->zombie &&
+                task->group->oom_score_adj > -1000;
+        int adj = candidate ? task->group->oom_score_adj : 0;
+        unlock(&pids_lock);
+        if (!candidate)
             continue;
-        if (task->group->oom_score_adj <= -1000)
+        struct mm *mm = proc_pid_mm(pid);
+        if (mm == NULL)
             continue;
         unsigned long total, resident, shared;
-        lock(&task->general_lock);
-        proc_count_pages(task, &total, &resident, &shared);
-        unlock(&task->general_lock);
-        long score = (long) resident + (long) task->group->oom_score_adj * limit_pages / 1000;
+        proc_count_mm(mm, &total, &resident, &shared);
+        mm_release(mm);
+        long score = (long) resident + (long) adj * limit_pages / 1000;
         if (score > victim_score) {
-            victim = task;
+            victim_pid = pid;
             victim_score = score;
             victim_resident = resident;
         }
     }
+    lock(&pids_lock);
+    struct task *victim = victim_pid != 0 ? pid_get_task(victim_pid) : NULL;
+    if (victim != NULL && (victim->exiting || victim->zombie))
+        victim = NULL;
     // Only a program that clearly is the problem: holding at least a quarter
     // of what the app uses. Else (many middle-sized ones, or iOS's own use)
     // refusing new memory is all that's done, as before.
