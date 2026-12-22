@@ -4,6 +4,8 @@ Changes made in this fork by [jasjudge](https://github.com/jasjudge), compared t
 
 ## Unreleased: ARM64
 
+- An `open` racing an `unlink` of the same file could succeed and then give a file whose `fstat` failed with ENOENT, which Linux never does (about 1 run in 20 of the open/unlink race test, more often since deletes clean up in the same commit). The open now checks the file's entry once it holds the file, and fails with ENOENT if the delete came first.
+- Opening a file asks iOS one thing less: the details read right after opening only need the type, owner and permissions, which the filesystem database has.
 - Fixed in build 853: in windows opened with build 852, a program waiting for input (reading a pipe or socket, or in `poll`, `select`, `epoll_wait` or `pause`) didn't get signals, not even `kill -9`, until its input arrived, and the waits that did notice took about 0.6 seconds. The new way of starting a window (to avoid the watchdog crash) ran it on an iOS thread that blocks every signal, and its programs inherited that. They also inherited that thread's lower priority, so iOS kept busy programs on the efficiency cores (two busy threads each ran a third slower than one). Programs now run at user-initiated priority.
 - A signal sent to a program (`kill`, `killpg`) goes to a thread that doesn't block it, like on Linux. It always went to the main thread, so it waited forever when the program kept signals for another thread, as many programs and runtimes do.
 - Servers that ask for a listen queue of 64 to 1023 get a longer one from iOS, because iOS resets connections that don't fit where Linux makes them try again. A burst of 200 connections to a backlog of 100 sometimes failed with ECONNRESET.

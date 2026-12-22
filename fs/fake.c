@@ -68,8 +68,12 @@ static struct fd *fakefs_open(struct mount *mount, const char *path, int flags, 
         // Another task may have created the row between the two transactions.
         fd->fake_inode = path_get_inode(fs, path);
         if (fd->fake_inode == 0) {
-            path_create(fs, path, &shellixstat);
-            fd->fake_inode = path_get_inode(fs, path);
+            fd->fake_inode = path_create(fs, path, &shellixstat);
+            fd->fake_open_stat.mode = shellixstat.mode;
+            fd->fake_open_stat.uid = shellixstat.uid;
+            fd->fake_open_stat.gid = shellixstat.gid;
+            fd->fake_open_stat.rdev = shellixstat.rdev;
+            fd->fake_open_stat.valid = true;
         }
         db_commit(fs);
     }
@@ -91,6 +95,20 @@ static struct fd *fakefs_open(struct mount *mount, const char *path, int flags, 
     if (fd->inode == NULL) {
         fd_close(fd);
         return ERR_PTR(_ENOMEM);
+    }
+    // An unlink that committed between the lookup above and inode_get may
+    // already have deleted the inode's row (it saw nobody holding the inode,
+    // see fakefs_unlink). Now that the reference is held nothing can delete
+    // it any more, so check once: if it's gone, the unlink came first, and
+    // the open fails as if it had started a moment later. Otherwise fstat on
+    // this fd would say ENOENT, which Linux never does. Usually a cache hit.
+    db_begin_read(fs);
+    struct shellix_stat check;
+    bool still_there = inode_read_stat_if_exist(fs, fd->fake_inode, &check);
+    db_commit(fs);
+    if (!still_there) {
+        fd_close(fd);
+        return ERR_PTR(_ENOENT);
     }
     return fd;
 }
@@ -370,13 +388,15 @@ static int fakefs_stat_owner(struct mount *mount, const char *path, struct statb
 
 static int fakefs_fstat(struct fd *fd, struct statbuf *fake_stat) {
     struct fakefs_db *fs = &fd->mount->fakefs;
-    int err = realfs.fstat(fd, fake_stat);
-    if (err < 0)
-        return err;
     // [T-shellix-exec-fewer-meta-txns] The row fakefs_open read a moment ago,
-    // consumed once (see struct fd).
+    // consumed once (see struct fd). This is the stat openat_path takes right
+    // after the open, which only uses the type, owner, permissions and device
+    // number (also kept for exec), so iOS isn't asked for the rest: one host
+    // call less for every open of a file.
     if (fd->fake_open_stat.valid) {
         fd->fake_open_stat.valid = false;
+        memset(fake_stat, 0, sizeof(*fake_stat));
+        fake_stat->nlink = 1;
         fake_stat->inode = fd->fake_inode;
         fake_stat->mode = fd->fake_open_stat.mode;
         fake_stat->uid = fd->fake_open_stat.uid;
@@ -384,6 +404,9 @@ static int fakefs_fstat(struct fd *fd, struct statbuf *fake_stat) {
         fake_stat->rdev = fd->fake_open_stat.rdev;
         return 0;
     }
+    int err = realfs.fstat(fd, fake_stat);
+    if (err < 0)
+        return err;
     db_begin_read(fs);
     struct shellix_stat shellixstat;
     if (!inode_read_stat_if_exist(fs, fd->fake_inode, &shellixstat)) {
