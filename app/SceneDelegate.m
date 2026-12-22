@@ -7,6 +7,16 @@
 
 #import "SceneDelegate.h"
 #import "AboutViewController.h"
+#include "kernel/flightlog.h"
+
+// For the log kept after a crash: which window, by the start of its session's id
+static const char *scene_name(UISceneSession *session) {
+    return session.persistentIdentifier.length >= 8 ? [session.persistentIdentifier substringToIndex:8].UTF8String : "?";
+}
+
+static int connected_scenes(void) {
+    return (int) UIApplication.sharedApplication.connectedScenes.count;
+}
 
 TerminalViewController *currentTerminalViewController = NULL;
 
@@ -29,6 +39,8 @@ static NSString *const TerminalUUID = @"TerminalUUID";
         return;
     }
 
+    flightlog("window %s: opened (%s), %d windows", scene_name(session),
+              session.stateRestorationActivity == nil ? "new" : "restored", connected_scenes());
     TerminalViewController *vc = (TerminalViewController *) self.window.rootViewController;
     vc.sceneSession = session;
     if (session.stateRestorationActivity == nil) {
@@ -61,6 +73,14 @@ static NSString *const TerminalUUID = @"TerminalUUID";
         }
     }
     return activity;
+}
+
+- (void)sceneDidDisconnect:(UIScene *)scene {
+    flightlog("window %s: let go by iOS, %d windows left", scene_name(scene.session), connected_scenes() - 1);
+}
+
+- (void)sceneDidEnterBackground:(UIScene *)scene {
+    flightlog("window %s: in the background", scene_name(scene.session));
 }
 
 - (void)sceneDidBecomeActive:(UIScene *)scene {
