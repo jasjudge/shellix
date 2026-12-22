@@ -28,7 +28,12 @@ fi
 if step archives; then
 cat /usr/bin/git /usr/lib/libcrypto.so.3 > b
 for p in '' 'busybox '; do ${p}tar czf a.tgz -C /usr/include linux; ${p}tar xzf a.tgz; ${p}gzip -6 < b | ${p}gunzip | ${p}sha1sum; for s in sha256sum sha512sum md5sum cksum; do ${p}$s b; done; done
-xz -1 -c /usr/bin/git | xz -d | wc -c; zstd -qc b | zstd -dq | wc -c; bzip2 -c /usr/bin/ssh | bunzip2 | wc -c; openssl speed -seconds 1 -bytes 1024 sha256 aes-128-cbc 2>&1 | tail -1; openssl dgst -sha256 b
+xz -1 -c /usr/bin/git | xz -d | wc -c; zstd -qc b | zstd -dq | wc -c; bzip2 -c /usr/bin/ssh | bunzip2 | wc -c;
+# the default levels, and busybox's own decoders, which `tar -xJf`, `-xjf` and `-xzf` use
+xz -c /usr/bin/git > g.xz; xz -9 -c /usr/bin/ssh | xz -dc | wc -c; bzip2 -9 -c /usr/bin/git > g.bz2; gzip -9 -c /usr/bin/git > g.gz
+for i in 1 2; do busybox unxz -c g.xz | wc -c; busybox bunzip2 -c g.bz2 | wc -c; busybox gunzip -c g.gz | wc -c; done; busybox bzip2 -c /usr/bin/ssh | busybox bunzip2 | wc -c; xz -dc g.xz | bzip2 | bunzip2 | wc -c
+tar cJf a.txz -C /usr/include linux; tar xJf a.txz; tar cjf a.tbz -C /usr/include linux; tar xjf a.tbz; rm -rf linux a.txz a.tbz g.xz g.bz2 g.gz
+ openssl speed -seconds 1 -bytes 1024 sha256 aes-128-cbc 2>&1 | tail -1; openssl dgst -sha256 b
 fi
 
 if step python; then

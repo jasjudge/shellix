@@ -13,6 +13,7 @@ generate: writes app/precompiled.tar.xz, which has a .S file for each program or
 
 Everything has to be done again after changing gen.c, jit.c, or the structs the code uses.
 """
+import hashlib
 import collections
 import concurrent.futures
 import json
@@ -67,9 +68,30 @@ def choose():
         covered += worth[block]
         keep.append(block)
     print(f'{len(keep)} of {len(worth)} blocks, {100 * covered / len(STEPS):.1f}% of the instructions that ran')
+    # A program installed under several names (bzip2, bunzip2 and bzcat are
+    # copies of one file) is recorded under whichever name runs, so its blocks
+    # go in under every name. At run time an image serves every copy (same
+    # build id).
+    copies = {}
+    def copies_of(module):
+        if module not in copies:
+            path = f'{fs}/data{module}'
+            same = [module]
+            if os.path.isfile(path):
+                folder, size = os.path.dirname(path), os.path.getsize(path)
+                digest = hashlib.sha256(open(path, 'rb').read()).digest()
+                for name in sorted(os.listdir(folder)):
+                    other = f'{folder}/{name}'
+                    if other != path and os.path.isfile(other) and not os.path.islink(other) \
+                            and os.path.getsize(other) == size \
+                            and hashlib.sha256(open(other, 'rb').read()).digest() == digest:
+                        same.append(f'{os.path.dirname(module)}/{name}')
+            copies[module] = same
+        return copies[module]
     with open(f'{work}/keep.txt', 'w') as f:
         for module, offset in sorted(keep):
-            f.write(f'{module} {offset}\n')
+            for name in copies_of(module):
+                f.write(f'{name} {offset}\n')
 
 def record():
     choose()

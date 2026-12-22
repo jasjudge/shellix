@@ -4,6 +4,7 @@ Changes made in this fork by [jasjudge](https://github.com/jasjudge), compared t
 
 ## Unreleased: ARM64
 
+- New precompiled code, trained on more archive work (xz and gzip at their default and highest levels, busybox `unxz`, `gunzip` and `bunzip2`, and `tar` with `J` and `j`) and on today's Python 3.14.11 and Node 26.15.1 packages (the old images no longer matched them). On the Mac: `xz -d` 21% faster, busybox `gunzip` 45%, Python 8%. Programs installed under several names (bzip2, bunzip2, bzcat) now have their code chosen under every name, but bzip2's still isn't recorded (not found why yet).
 - A stopped job whose shell is gone no longer stays stopped forever: when a process's exit leaves a process group with stopped members and no parent in the session that could continue them, every member gets SIGHUP and then SIGCONT, as POSIX says.
 - `prctl(PR_SET_CHILD_SUBREAPER)` and `PR_GET_CHILD_SUBREAPER` work: orphaned descendants go to the nearest subreaper instead of init (used by tini-style helpers and test runners).
 - `mknod` and `mkfifo` on a name that exists give `EEXIST` (they returned 0 and left the file as it was).
