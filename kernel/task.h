@@ -126,6 +126,12 @@ struct task {
     // CLOCK_MONOTONIC time instead of starting the full time again.
     bool restart_sleep;
     struct timespec restart_deadline;
+    // An interrupted FUTEX_WAIT with a timeout, which Linux also continues
+    // until the time it would have ended (futex_wait_restart), through
+    // restart_syscall with these, and restart_deadline
+    bool restart_futex;
+    addr_t restart_futex_addr;
+    dword_t restart_futex_val;
 
     // locked by pids_lock
     dword_t exit_code;

@@ -279,6 +279,14 @@ static struct rusage_ group_rusage(struct tgroup *group) {
     return total;
 }
 
+struct rusage_ rusage_get_task(struct task *task) {
+    if (task == current)
+        return rusage_get_current();
+    struct rusage_ rusage;
+    thread_cpu_time(task, &rusage);
+    return rusage;
+}
+
 struct rusage_ rusage_get_tgroup(struct tgroup *group) {
     return group_rusage(group);
 }

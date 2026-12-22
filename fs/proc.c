@@ -20,6 +20,13 @@ static int proc_lookup(const char *path, struct proc_entry *entry) {
         unsigned long index = 0;
         struct proc_entry next_entry = {0};
         char entry_name[MAX_NAME];
+        if (entry->meta->lookup && entry->meta->lookup(entry, component, &next_entry)) {
+            if (next_entry.meta->parent == NULL)
+                next_entry.meta->parent = entry->meta;
+            if (next_entry.meta->inode == 0)
+                next_entry.meta->inode = 1;
+            goto found;
+        }
         while (proc_dir_read(entry, &index, &next_entry)) {
             // tack on some dynamically generated attributes
             if (next_entry.meta->parent == NULL)

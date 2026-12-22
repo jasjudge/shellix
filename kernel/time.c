@@ -363,6 +363,8 @@ static dword_t nanosleep_interruptible(struct timespec *req, addr_t rem_addr, bo
 
 dword_t sys_restart_syscall(void) {
     STRACE("restart_syscall()");
+    if (current->restart_futex)
+        return futex_wait_restart();
     if (!current->restart_sleep)
         return _EINTR;
     current->restart_sleep = false;

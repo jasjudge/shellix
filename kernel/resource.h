@@ -82,6 +82,8 @@ void rusage_note_memory(void);
 struct rusage_ rusage_get_group(void);
 // Of all threads of another process. Must hold pids_lock, and not group->lock.
 struct rusage_ rusage_get_tgroup(struct tgroup *group);
+// CPU time of one thread. Must hold pids_lock.
+struct rusage_ rusage_get_task(struct task *task);
 // Whether any thread of the process is on a CPU or waiting for one, rather
 // than sleeping. Must hold pids_lock.
 bool tgroup_is_running(struct tgroup *group);

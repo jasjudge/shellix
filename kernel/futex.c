@@ -544,6 +544,22 @@ static int futex_wake_op(addr_t uaddr, dword_t wake_max1, addr_t uaddr2,
     return total;
 }
 
+// restart_syscall after an interrupted FUTEX_WAIT with a timeout (see sys_futex)
+dword_t futex_wait_restart(void) {
+    current->restart_futex = false;
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    long long left_ns = (long long) (current->restart_deadline.tv_sec - now.tv_sec) * 1000000000LL +
+        (current->restart_deadline.tv_nsec - now.tv_nsec);
+    if (left_ns <= 0)
+        return _ETIMEDOUT;
+    struct timespec left = {left_ns / 1000000000LL, left_ns % 1000000000LL};
+    int err = futex_wait(current->restart_futex_addr, current->restart_futex_val, &left, FUTEX_BITSET_MATCH_ANY_);
+    if (err == _EINTR)
+        current->restart_futex = true; // same deadline again
+    return err;
+}
+
 dword_t sys_futex(addr_t uaddr, dword_t op, dword_t val, addr_t timeout_or_val2, addr_t uaddr2, dword_t val3) {
     if (!(op & FUTEX_PRIVATE_FLAG_)) {
         STRACE("!FUTEX_PRIVATE ");
@@ -575,9 +591,24 @@ dword_t sys_futex(addr_t uaddr, dword_t op, dword_t val, addr_t timeout_or_val2,
         }
     }
     switch (cmd) {
-        case FUTEX_WAIT_:
+        case FUTEX_WAIT_: {
             STRACE("futex(FUTEX_WAIT, %#x, %d, 0x%x {%ds %dns}) = ...\n", uaddr, val, timeout_or_val2, timeout.tv_sec, timeout.tv_nsec);
-            return futex_wait(uaddr, val, timeout_or_val2 ? &timeout : NULL, FUTEX_BITSET_MATCH_ANY_);
+            if (!timeout_or_val2)
+                return futex_wait(uaddr, val, NULL, FUTEX_BITSET_MATCH_ANY_);
+            struct timespec start;
+            clock_gettime(CLOCK_MONOTONIC, &start);
+            int err = futex_wait(uaddr, val, &timeout, FUTEX_BITSET_MATCH_ANY_);
+            if (err == _EINTR) {
+                // if no handler runs, it goes on until the time it would have ended
+                long long deadline = (long long) start.tv_sec * 1000000000LL + start.tv_nsec +
+                    (long long) timeout.tv_sec * 1000000000LL + timeout.tv_nsec;
+                current->restart_deadline = (struct timespec) {deadline / 1000000000LL, deadline % 1000000000LL};
+                current->restart_futex_addr = uaddr;
+                current->restart_futex_val = val;
+                current->restart_futex = true;
+            }
+            return err;
+        }
         case FUTEX_WAIT_BITSET_:
             STRACE("futex(FUTEX_WAIT_BITSET, %#x, %d, mask=%#x) = ...\n", uaddr, val, val3);
             if (val3 == 0)

@@ -512,7 +512,7 @@ void receive_signals(void) {
             current->cpu.pc == current->syscall_restart_pc &&
             current->group != NULL && !current->group->doing_group_exit) {
         current->cpu.pc -= 4;
-        if (current->restart_sleep)
+        if (current->restart_sleep || current->restart_futex)
             current->cpu.regs[8] = 128; // restart_syscall
         else
             current->cpu.regs[0] = current->syscall_restart_arg0;
@@ -858,8 +858,28 @@ int_t sys_rt_sigtimedwait(addr_t set_addr, addr_t info_addr, addr_t timeout_addr
     // The loop must therefore check for awaited-signal arrival itself, before
     // every sleep — which also consumes a signal that was already pending on
     // entry, as POSIX requires.
+    // Each wait gets the time left until one end time: waking up for something
+    // else (like a stop and continue) used to start the whole time over.
+    struct timespec end = {0};
+    if (timeout_addr != 0) {
+        struct timespec start;
+        clock_gettime(CLOCK_MONOTONIC, &start);
+        long long ns = (long long) start.tv_nsec + timeout.tv_nsec;
+        end.tv_sec = start.tv_sec + timeout.tv_sec + ns / 1000000000LL;
+        end.tv_nsec = ns % 1000000000LL;
+    }
     int wait_err = 0;
     while (!(current->pending & set)) {
+        if (timeout_addr != 0) {
+            struct timespec now;
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            long long left = (long long) (end.tv_sec - now.tv_sec) * 1000000000LL + (end.tv_nsec - now.tv_nsec);
+            if (left <= 0) {
+                wait_err = _ETIMEDOUT;
+                break;
+            }
+            timeout = (struct timespec) {left / 1000000000LL, left % 1000000000LL};
+        }
         wait_err = wait_for(&current->pause, &current->sighand->lock, timeout_addr == 0 ? NULL : &timeout);
         if (wait_err != 0)
             break;

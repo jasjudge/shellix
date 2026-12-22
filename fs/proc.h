@@ -49,6 +49,8 @@ struct proc_dir_entry {
 
     // directory with dynamic contents
     bool (*readdir)(struct proc_entry *entry, unsigned long *index, struct proc_entry *next_entry);
+    // finds a name that readdir may not list; false to look through readdir
+    bool (*lookup)(struct proc_entry *entry, const char *name, struct proc_entry *next_entry);
 
     struct proc_dir_entry *parent;
     int inode;

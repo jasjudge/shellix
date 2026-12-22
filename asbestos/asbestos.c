@@ -1096,7 +1096,12 @@ static int cpu_step_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
                 }
             }
         }
-        if (interrupt == INT_NONE && (++frame->cpu.cycle & ((1 << 10) - 1)) == 0) {
+        // Check before counting: a chained jump (inline_chain in control.S) counts
+        // the block itself and comes back here when the count reaches a multiple of
+        // 1024. Counting again first made the check miss, so a loop of chained
+        // blocks never stopped: it kept mem->lock, so no other thread could mmap
+        // (pthread_create hung) and signals never got through.
+        if (interrupt == INT_NONE && (frame->cpu.cycle++ & ((1 << 10) - 1)) == 0) {
             interrupt = INT_TIMER;
             {
                 extern int stage_trace_on(void);

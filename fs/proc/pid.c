@@ -51,19 +51,21 @@ static char task_state(struct task *task) {
     return tgroup_is_running(task->group) ? 'R' : 'S';
 }
 
-static int proc_pid_stat_show(struct proc_entry *entry, struct proc_data *buf) {
+// `thread`: /proc/PID/task/TID/stat, with the CPU time of that thread only.
+// Everywhere else the times are the whole process's, like on Linux.
+static int stat_show(struct proc_entry *entry, struct proc_data *buf, bool thread) {
     struct task *task = proc_get_task(entry);
     if (task == NULL)
         return _ESRCH;
     // these take the locks they need, so before the ones below
     char state = task_state(task);
-    struct rusage_ rusage = rusage_get_tgroup(task->group);
+    struct rusage_ rusage = thread ? rusage_get_task(task) : rusage_get_tgroup(task->group);
     lock(&task->general_lock);
     unsigned long total_pages, resident_pages, shared_pages;
     count_pages(task, &total_pages, &resident_pages, &shared_pages);
     lock(&task->group->lock);
     lock(&task->sighand->lock);
-    struct rusage_ children = task->group->children_rusage;
+    struct rusage_ children = thread ? (struct rusage_) {} : task->group->children_rusage;
 
     proc_printf(buf, "%d ", task->pid);
     proc_printf(buf, "(%.16s) ", task->comm);
@@ -136,6 +138,12 @@ static int proc_pid_stat_show(struct proc_entry *entry, struct proc_data *buf) {
     unlock(&task->general_lock);
     proc_put_task(task);
     return 0;
+}
+static int proc_pid_stat_show(struct proc_entry *entry, struct proc_data *buf) {
+    return stat_show(entry, buf, false);
+}
+static int proc_tid_stat_show(struct proc_entry *entry, struct proc_data *buf) {
+    return stat_show(entry, buf, true);
 }
 
 // A run of guest pages that sit next to each other in the app's memory, whose
@@ -681,17 +689,27 @@ static void proc_pid_task_getname(struct proc_entry *entry, char *buf) {
     sprintf(buf, "%d", entry->pid);
 }
 
-static int proc_pid_task_readlink(struct proc_entry *entry, char *buf) {
-    sprintf(buf, "/proc/%d", entry->pid);
-    return 0;
-}
-
 static struct proc_dir_entry proc_pid_task;
 
+// Every thread of the process, in order of thread id. *index is the next id to look from.
 static bool proc_pid_task_readdir(struct proc_entry *entry, unsigned long *index, struct proc_entry *next_entry) {
-    // TODO: Expose all threads
-    *next_entry = (struct proc_entry) {&proc_pid_task, .pid = entry->pid};
-    return !(*index)++;
+    struct task *task = proc_get_task(entry);
+    if (task == NULL)
+        return false;
+    pid_t_ next = 0;
+    lock(&task->group->lock);
+    struct task *thread;
+    list_for_each_entry(&task->group->threads, thread, group_links) {
+        if ((unsigned long) thread->pid >= *index && (next == 0 || thread->pid < next))
+            next = thread->pid;
+    }
+    unlock(&task->group->lock);
+    proc_put_task(task);
+    if (next == 0)
+        return false;
+    *next_entry = (struct proc_entry) {&proc_pid_task, .pid = next};
+    *index = (unsigned long) next + 1;
+    return true;
 }
 
 static int proc_pid_cwd_readlink(struct proc_entry *entry, char *buf) {
@@ -717,28 +735,37 @@ static int proc_pid_root_readlink(struct proc_entry *entry, char *buf) {
 }
 
 // The optional ones (io, smaps, ...) aren't there, because there's nothing true to put in them.
-struct proc_children proc_pid_children = PROC_CHILDREN({
-    {"auxv", .show = proc_pid_auxv_show},
-    {"cgroup", .show = proc_pid_cgroup_show},
-    {"cmdline", .show = proc_pid_cmdline_show},
-    {"comm", S_IFREG | 0644, .show = proc_pid_comm_show, .pwrite = proc_pid_comm_pwrite},
-    {"cwd", S_IFLNK, .readlink = proc_pid_cwd_readlink},
-    {"environ", S_IFREG | 0400, .show = proc_pid_environ_show},
-    {"exe", S_IFLNK, .readlink = proc_pid_exe_readlink},
-    {"fd", S_IFDIR, .readdir = proc_pid_fd_readdir},
-    {"fdinfo", S_IFDIR, .readdir = proc_pid_fdinfo_readdir},
-    {"limits", .show = proc_pid_limits_show},
-    {"maps", .show = proc_pid_maps_show},
-    {"mem", .pread = proc_pid_mem_pread, .pwrite = proc_pid_mem_pwrite, .show = proc_pid_mem_show},
-    {"mountinfo", .show = proc_show_mountinfo},
-    {"mounts", .show = proc_show_mounts},
-    {"oom_score_adj", S_IFREG | 0644, .show = proc_pid_oom_score_adj_show, .pwrite = proc_pid_oom_score_adj_pwrite},
-    {"root", S_IFLNK, .readlink = proc_pid_root_readlink},
-    {"stat", .show = proc_pid_stat_show},
-    {"statm", .show = proc_pid_statm_show},
-    {"status", .show = proc_pid_status_show},
-    {"task", S_IFDIR, .readdir = proc_pid_task_readdir},
+// The same files are in /proc/PID/task/TID, except task, and with that thread's stat.
+#define PROC_PID_FILES(stat_show_fn, ...) \
+    {"auxv", .show = proc_pid_auxv_show}, \
+    {"cgroup", .show = proc_pid_cgroup_show}, \
+    {"cmdline", .show = proc_pid_cmdline_show}, \
+    {"comm", S_IFREG | 0644, .show = proc_pid_comm_show, .pwrite = proc_pid_comm_pwrite}, \
+    {"cwd", S_IFLNK, .readlink = proc_pid_cwd_readlink}, \
+    {"environ", S_IFREG | 0400, .show = proc_pid_environ_show}, \
+    {"exe", S_IFLNK, .readlink = proc_pid_exe_readlink}, \
+    {"limits", .show = proc_pid_limits_show}, \
+    {"maps", .show = proc_pid_maps_show}, \
+    {"mem", .pread = proc_pid_mem_pread, .pwrite = proc_pid_mem_pwrite, .show = proc_pid_mem_show}, \
+    {"mountinfo", .show = proc_show_mountinfo}, \
+    {"mounts", .show = proc_show_mounts}, \
+    {"oom_score_adj", S_IFREG | 0644, .show = proc_pid_oom_score_adj_show, .pwrite = proc_pid_oom_score_adj_pwrite}, \
+    {"root", S_IFLNK, .readlink = proc_pid_root_readlink}, \
+    {"stat", .show = stat_show_fn}, \
+    {"statm", .show = proc_pid_statm_show}, \
+    {"status", .show = proc_pid_status_show}, \
+    __VA_ARGS__ \
     {"wchan", .show = proc_pid_wchan_show},
+
+struct proc_children proc_pid_children = PROC_CHILDREN({
+    // fd and fdinfo only here: their entries can only have one parent
+    PROC_PID_FILES(proc_pid_stat_show,
+        {"fd", S_IFDIR, .readdir = proc_pid_fd_readdir},
+        {"fdinfo", S_IFDIR, .readdir = proc_pid_fdinfo_readdir},
+        {"task", S_IFDIR, .readdir = proc_pid_task_readdir},)
+});
+static struct proc_children proc_tid_children = PROC_CHILDREN({
+    PROC_PID_FILES(proc_tid_stat_show)
 });
 
 struct proc_dir_entry proc_pid = {NULL, S_IFDIR,
@@ -750,5 +777,5 @@ static struct proc_dir_entry proc_pid_fd = {NULL, S_IFLNK,
 static struct proc_dir_entry proc_pid_fdinfo = {NULL, S_IFREG | 0400,
     .getname = proc_pid_fd_getname, .show = proc_pid_fdinfo_show};
 
-static struct proc_dir_entry proc_pid_task = {NULL, S_IFLNK,
-    .getname = proc_pid_task_getname, .readlink = proc_pid_task_readlink};
+static struct proc_dir_entry proc_pid_task = {NULL, S_IFDIR,
+    .children = &proc_tid_children, .getname = proc_pid_task_getname};

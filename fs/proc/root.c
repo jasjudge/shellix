@@ -428,9 +428,12 @@ static bool proc_root_readdir(struct proc_entry *UNUSED(entry), unsigned long *i
     pid_t_ pid = *index - PROC_ROOT_LEN;
     if (pid <= MAX_PID) {
         lock(&pids_lock);
+        // Like Linux, only processes: their other threads are in /proc/PID/task,
+        // and can still be opened as /proc/TID (see proc_root_lookup)
+        struct task *task;
         do {
             pid++;
-        } while (pid <= MAX_PID && pid_get_task(pid) == NULL);
+        } while (pid <= MAX_PID && ((task = pid_get_task(pid)) == NULL || task->pid != task->tgid));
         unlock(&pids_lock);
         if (pid > MAX_PID)
             return false;
@@ -442,4 +445,20 @@ static bool proc_root_readdir(struct proc_entry *UNUSED(entry), unsigned long *i
     return false;
 }
 
-struct proc_dir_entry proc_root = {NULL, S_IFDIR, .readdir = proc_root_readdir};
+static bool proc_root_lookup(struct proc_entry *UNUSED(entry), const char *name, struct proc_entry *next_entry) {
+    if (name[0] < '1' || name[0] > '9')
+        return false;
+    char *end;
+    long pid = strtol(name, &end, 10);
+    if (*end != '\0' || pid > MAX_PID)
+        return false;
+    lock(&pids_lock);
+    bool exists = pid_get_task(pid) != NULL;
+    unlock(&pids_lock);
+    if (!exists)
+        return false;
+    *next_entry = (struct proc_entry) {&proc_pid, .pid = pid};
+    return true;
+}
+
+struct proc_dir_entry proc_root = {NULL, S_IFDIR, .readdir = proc_root_readdir, .lookup = proc_root_lookup};

@@ -91,7 +91,7 @@ void handle_interrupt(int interrupt) {
         current->syscall_restartable = false;
         current->syscall_interrupted = false;
         if (syscall_num != 128) // restart_syscall
-            current->restart_sleep = false;
+            current->restart_sleep = current->restart_futex = false;
 
         // === FAST PATH: Hot syscalls ===
         int fast_result = -1;  // -1 means fast path not taken
@@ -179,8 +179,22 @@ void handle_interrupt(int interrupt) {
                 if ((int32_t)(uint32_t)result == -EINTR) {
                     current->syscall_interrupted = true;
                     switch (syscall_num) {
-                        case 98:  // futex
+                        // Linux never restarts these, not even after a stop and
+                        // continue (signal(7)): they always return EINTR
                         case 22:  // epoll_pwait
+                        case 441: // epoll_pwait2
+                        case 137: // rt_sigtimedwait
+                        case 192: // semtimedop
+                        case 193: // semop
+                            current->syscall_interrupted = false;
+                            current->syscall_restartable = false;
+                            break;
+                        case 98:  // futex
+                            // With a timeout, Linux restarts it only when no handler
+                            // runs (restart_syscall, see sys_futex); with a handler
+                            // it's EINTR, and musl works out the time left itself
+                            current->syscall_restartable = cpu->regs[3] == 0;
+                            break;
                         case 63:  // read
                         case 64:  // write
                         case 65:  // readv
