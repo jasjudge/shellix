@@ -188,6 +188,9 @@ struct fs_ops {
 
     int (*stat)(struct mount *mount, const char *path, struct statbuf *stat); // required
     int (*fstat)(struct fd *fd, struct statbuf *stat); // required
+    // Optional: only mode, uid and gid, for checking a folder on the way to a
+    // path. Cheaper than stat when they're known without asking the host.
+    int (*stat_owner)(struct mount *mount, const char *path, struct statbuf *stat);
     int (*setattr)(struct mount *mount, const char *path, struct attr attr);
     int (*fsetattr)(struct fd *fd, struct attr attr);
     int (*utime)(struct mount *mount, const char *path, struct timespec atime, struct timespec mtime);

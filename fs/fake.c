@@ -338,6 +338,25 @@ static int fakefs_stat(struct mount *mount, const char *path, struct statbuf *fa
     return 0;
 }
 
+// Folders on the way to a path only need their type and permissions, which
+// the database has (usually in the memory cache), so the host isn't asked
+static int fakefs_stat_owner(struct mount *mount, const char *path, struct statbuf *fake_stat) {
+    struct fakefs_db *fs = &mount->fakefs;
+    db_begin_read(fs);
+    struct shellix_stat shellixstat;
+    ino_t inode;
+    bool found = path_read_stat(fs, path, &shellixstat, &inode);
+    db_commit(fs);
+    if (!found)
+        return _ENOENT;
+    fake_stat->inode = inode;
+    fake_stat->mode = shellixstat.mode;
+    fake_stat->uid = shellixstat.uid;
+    fake_stat->gid = shellixstat.gid;
+    fake_stat->rdev = shellixstat.rdev;
+    return 0;
+}
+
 static int fakefs_fstat(struct fd *fd, struct statbuf *fake_stat) {
     struct fakefs_db *fs = &fd->mount->fakefs;
     int err = realfs.fstat(fd, fake_stat);
@@ -588,6 +607,7 @@ const struct fs_ops fakefs = {
 
     .close = realfs_close,
     .stat = fakefs_stat,
+    .stat_owner = fakefs_stat_owner,
     .fstat = fakefs_fstat,
     .flock = realfs_flock,
     .setattr = fakefs_setattr,
@@ -620,6 +640,7 @@ const struct fs_ops tmpfs = {
 
     .close = realfs_close,
     .stat = fakefs_stat,
+    .stat_owner = fakefs_stat_owner,
     .fstat = fakefs_fstat,
     .flock = realfs_flock,
     .setattr = fakefs_setattr,

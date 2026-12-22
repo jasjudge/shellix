@@ -21,10 +21,16 @@
 // Changes made through this file keep the tables right. Everything is
 // forgotten when a write transaction is rolled back, and when the Files
 // extension (another process) says it changed the database.
-#define FAKE_CACHE_PATHS 8192
-#define FAKE_CACHE_INODES 8192
+//
+// Each name can go in any of 4 slots of its set, so a few thousand files in one
+// folder don't keep pushing each other out (with one slot per name, about a
+// third of 4000 names collided, and each miss cost a SQLite read).
+#define FAKE_CACHE_WAYS 4
+#define FAKE_CACHE_PATHS 16384
+#define FAKE_CACHE_INODES 16384
 struct fake_cache_path {
     char *path; // NULL = empty
+    uint32_t hash; // to skip most strcmps
     inode_t inode;
 };
 struct fake_cache_inode {
@@ -68,14 +74,26 @@ static void cache_check_outside(struct fakefs_db *fs) {
 #endif
 }
 
-static struct fake_cache_path *cache_path_slot(struct fakefs_db *fs, const char *path) {
-    return &fs->cache->paths[hash_path(path) & (FAKE_CACHE_PATHS - 1)];
+// The set a path goes in; *hash is set to compare against fake_cache_path.hash
+static struct fake_cache_path *cache_path_set(struct fakefs_db *fs, const char *path, uint32_t *hash) {
+    uint64_t h = hash_path(path);
+    *hash = (uint32_t) (h >> 32);
+    return &fs->cache->paths[(h & (FAKE_CACHE_PATHS / FAKE_CACHE_WAYS - 1)) * FAKE_CACHE_WAYS];
+}
+static struct fake_cache_path *cache_path_find(struct fakefs_db *fs, const char *path) {
+    uint32_t hash;
+    struct fake_cache_path *set = cache_path_set(fs, path, &hash);
+    for (int i = 0; i < FAKE_CACHE_WAYS; i++) {
+        if (set[i].path != NULL && set[i].hash == hash && strcmp(set[i].path, path) == 0)
+            return &set[i];
+    }
+    return NULL;
 }
 static bool cache_get_path(struct fakefs_db *fs, const char *path, inode_t *inode) {
     if (fs->cache == NULL)
         return false;
-    struct fake_cache_path *slot = cache_path_slot(fs, path);
-    if (slot->path == NULL || strcmp(slot->path, path) != 0)
+    struct fake_cache_path *slot = cache_path_find(fs, path);
+    if (slot == NULL)
         return false;
     *inode = slot->inode;
     return true;
@@ -83,35 +101,55 @@ static bool cache_get_path(struct fakefs_db *fs, const char *path, inode_t *inod
 static void cache_put_path(struct fakefs_db *fs, const char *path, inode_t inode) {
     if (fs->cache == NULL)
         return;
-    struct fake_cache_path *slot = cache_path_slot(fs, path);
-    if (slot->path != NULL && strcmp(slot->path, path) == 0) {
+    struct fake_cache_path *slot = cache_path_find(fs, path);
+    if (slot != NULL) {
         slot->inode = inode;
         return;
     }
     char *copy = strdup(path);
     if (copy == NULL)
         return;
+    uint32_t hash;
+    struct fake_cache_path *set = cache_path_set(fs, path, &hash);
+    // an empty slot, or else one picked by the hash's low bits
+    slot = &set[hash & (FAKE_CACHE_WAYS - 1)];
+    for (int i = 0; i < FAKE_CACHE_WAYS; i++) {
+        if (set[i].path == NULL) {
+            slot = &set[i];
+            break;
+        }
+    }
     free(slot->path);
     slot->path = copy;
+    slot->hash = hash;
     slot->inode = inode;
 }
 static void cache_forget_path(struct fakefs_db *fs, const char *path) {
     if (fs->cache == NULL)
         return;
-    struct fake_cache_path *slot = cache_path_slot(fs, path);
-    if (slot->path != NULL && strcmp(slot->path, path) == 0) {
+    struct fake_cache_path *slot = cache_path_find(fs, path);
+    if (slot != NULL) {
         free(slot->path);
         slot->path = NULL;
     }
 }
-static struct fake_cache_inode *cache_inode_slot(struct fakefs_db *fs, inode_t inode) {
-    return &fs->cache->inodes[(inode * 0x9E3779B97F4A7C15ull >> 40) & (FAKE_CACHE_INODES - 1)];
+static struct fake_cache_inode *cache_inode_set(struct fakefs_db *fs, inode_t inode) {
+    uint64_t h = inode * 0x9E3779B97F4A7C15ull;
+    return &fs->cache->inodes[((h >> 40) & (FAKE_CACHE_INODES / FAKE_CACHE_WAYS - 1)) * FAKE_CACHE_WAYS];
+}
+static struct fake_cache_inode *cache_inode_find(struct fakefs_db *fs, inode_t inode) {
+    struct fake_cache_inode *set = cache_inode_set(fs, inode);
+    for (int i = 0; i < FAKE_CACHE_WAYS; i++) {
+        if (set[i].inode == inode)
+            return &set[i];
+    }
+    return NULL;
 }
 static bool cache_get_stat(struct fakefs_db *fs, inode_t inode, struct shellix_stat *stat) {
     if (fs->cache == NULL || inode == 0)
         return false;
-    struct fake_cache_inode *slot = cache_inode_slot(fs, inode);
-    if (slot->inode != inode)
+    struct fake_cache_inode *slot = cache_inode_find(fs, inode);
+    if (slot == NULL)
         return false;
     *stat = slot->stat;
     return true;
@@ -119,15 +157,25 @@ static bool cache_get_stat(struct fakefs_db *fs, inode_t inode, struct shellix_s
 static void cache_put_stat(struct fakefs_db *fs, inode_t inode, const struct shellix_stat *stat) {
     if (fs->cache == NULL || inode == 0)
         return;
-    struct fake_cache_inode *slot = cache_inode_slot(fs, inode);
+    struct fake_cache_inode *slot = cache_inode_find(fs, inode);
+    if (slot == NULL) {
+        struct fake_cache_inode *set = cache_inode_set(fs, inode);
+        slot = &set[(inode * 0x9E3779B97F4A7C15ull >> 20) & (FAKE_CACHE_WAYS - 1)];
+        for (int i = 0; i < FAKE_CACHE_WAYS; i++) {
+            if (set[i].inode == 0) {
+                slot = &set[i];
+                break;
+            }
+        }
+    }
     slot->inode = inode;
     slot->stat = *stat;
 }
 void fake_cache_forget_inode(struct fakefs_db *fs, inode_t inode) {
     if (fs->cache == NULL)
         return;
-    struct fake_cache_inode *slot = cache_inode_slot(fs, inode);
-    if (slot->inode == inode)
+    struct fake_cache_inode *slot = cache_inode_find(fs, inode);
+    if (slot != NULL)
         slot->inode = 0;
 }
 
