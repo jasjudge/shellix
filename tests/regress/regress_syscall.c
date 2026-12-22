@@ -2179,6 +2179,8 @@ static void test_proc_cmdline_fdinfo_855(void) {
                          : "fdinfo flags show O_LARGEFILE and follow close-on-exec (/proc file)");
         close(fd);
     }
+}
+
 // Line editing in canonical mode: WERASE (^W) erases a word, LNEXT (^V)
 // takes the next character literally, and with IUTF8 ERASE removes a whole
 // UTF-8 character, like Linux's n_tty
