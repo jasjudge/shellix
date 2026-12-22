@@ -463,6 +463,26 @@ static int tty_signal_if_background(struct tty *tty, pid_t_ current_pgid, int si
         return _EINTR;
 }
 
+// Linux's tty_check_change: a program in the background that changes its
+// terminal (writes to it while TOSTOP is set, or sets its modes) is stopped
+// with SIGTTOU, unless it ignores or blocks that signal, in which case the
+// change goes ahead. _EINTR is restarted once the program is continued. Only
+// SIGTTIN was ever sent, so `vim &` or `stty tostop; cmd &` went ahead and
+// changed the foreground program's terminal. Called without tty->lock.
+static int tty_check_change(struct tty *tty) {
+    if (tty->driver == &pty_master)
+        return 0;
+    lock(&pids_lock);
+    pid_t_ pgid = current->group->pgid;
+    unlock(&pids_lock);
+    lock(&tty->lock);
+    bool background = tty_is_current(tty) && tty->fg_group != 0 && pgid != tty->fg_group;
+    unlock(&tty->lock);
+    if (!background || !try_self_signal(SIGTTOU_))
+        return 0;
+    return _EINTR;
+}
+
 // What reading returns when the other side is gone: an error for the program that controls the terminal, and the end of
 // the file for programs that run in it
 static int tty_hangup_result(struct tty *tty) {
@@ -607,6 +627,11 @@ error:
 
 static ssize_t tty_write(struct fd *fd, const void *buf, size_t bufsize) {
     struct tty *tty = fd->tty;
+    if (tty->termios.lflags & TOSTOP_) {
+        int err = tty_check_change(tty);
+        if (err < 0)
+            return err;
+    }
     lock(&tty->lock);
     if (tty->hung_up || pty_is_half_closed_master(tty)) {
         unlock(&tty->lock);
@@ -791,6 +816,11 @@ static int tty_mode_ioctl(struct tty *in_tty, int cmd, void *arg) {
 static int tty_ioctl(struct fd *fd, int cmd, void *arg) {
     int err = 0;
     struct tty *tty = fd->tty;
+    if (cmd == TCSETS_ || cmd == TCSETSW_ || cmd == TCSETSF_ || cmd == TCFLSH_ || cmd == TIOCSPGRP_) {
+        err = tty_check_change(tty);
+        if (err < 0)
+            return err;
+    }
     lock(&tty->lock);
     if (tty->hung_up) {
         unlock(&tty->lock);
