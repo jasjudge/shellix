@@ -35,7 +35,10 @@ struct tty *tty_alloc(struct tty_driver *driver, int type, int num) {
 
     tty->termios.iflags = ICRNL_ | IXON_;
     tty->termios.oflags = OPOST_ | ONLCR_;
-    tty->termios.cflags = 0;
+    // what Linux starts a terminal with: 38400 baud, 8 bits, reading on
+    // (B38400 | CS8 | CREAD | HUPCL). 0 meant 0 baud, which means "hang up".
+    tty->termios.cflags = 0x4bf;
+    tty->termios.line = 0; // N_TTY; it was never set
     tty->termios.lflags = ISIG_ | ICANON_ | ECHO_ | ECHOE_ | ECHOK_ | ECHOCTL_ | ECHOKE_ | IEXTEN_;
     // from include/asm-generic/termios.h
     memcpy(tty->termios.cc, "\003\034\177\025\004\0\1\0\021\023\032\0\022\017\027\026\0\0\0", 19);
@@ -541,6 +544,17 @@ static ssize_t tty_read(struct fd *fd, void *buf, size_t bufsize) {
         if (time == 0)
             timeout_ptr = NULL;
 
+        // Like Linux: a read that asks for less than MIN returns once it has that
+        if (min > bufsize)
+            min = bufsize;
+        // MIN 0 with TIME: wait up to TIME for the first byte, and give back
+        // whatever came. (It used to return right away with nothing.)
+        struct timespec deadline = {};
+        if (min == 0 && time != 0) {
+            min = 1;
+            deadline = timespec_add(timespec_now(CLOCK_MONOTONIC), timeout);
+        }
+
         while (tty->bufsize < min) {
             if (tty->hung_up) {
                 if (tty->bufsize > 0)
@@ -554,6 +568,17 @@ static ssize_t tty_read(struct fd *fd, void *buf, size_t bufsize) {
             err = _EAGAIN;
             if (fd->flags & O_NONBLOCK_)
                 goto error;
+            if (deadline.tv_sec != 0 || deadline.tv_nsec != 0) {
+                timeout = timespec_subtract(deadline, timespec_now(CLOCK_MONOTONIC));
+                if (!timespec_positive(timeout))
+                    break;
+                err = wait_for(&tty->produced, &tty->lock, &timeout);
+                if (err == _ETIMEDOUT)
+                    break;
+                if (err == _EINTR)
+                    goto error;
+                continue;
+            }
             // there should be no timeout for the first character read
             err = wait_for(&tty->produced, &tty->lock, tty->bufsize == 0 ? NULL : timeout_ptr);
             if (err == _ETIMEDOUT)
@@ -653,7 +678,7 @@ static ssize_t tty_ioctl_size(int cmd) {
         case TIOCGPGRP_: case TIOCSPGRP_:
         case TIOCSPTLCK_: case TIOCGPTN_:
         case TIOCPKT_: case TIOCGPKT_:
-        case FIONREAD_:
+        case FIONREAD_: case TIOCOUTQ_:
             return sizeof(dword_t);
         case TCFLSH_: case TIOCSCTTY_:
             return 0;
@@ -817,6 +842,10 @@ static int tty_ioctl(struct fd *fd, int cmd, void *arg) {
 
         case FIONREAD_:
             *(dword_t *) arg = tty->bufsize;
+            break;
+        case TIOCOUTQ_:
+            // output isn't kept here: it goes straight to the other side
+            *(dword_t *) arg = 0;
             break;
 
         default:

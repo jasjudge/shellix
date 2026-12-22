@@ -202,14 +202,26 @@ void vfork_notify(struct task *task);
 pid_t_ task_setsid(struct task *task);
 void task_leave_session(struct task *task);
 
+// Each one is its own allocation, given to its timer's thread, so it never
+// moves and isn't inside memory that's freed while the timer can still fire.
 struct posix_timer {
     struct timer *timer;
     int_t timer_id;
-    struct tgroup *tgroup;
+    struct tgroup *tgroup; // NULL for SIGEV_NONE; only compared, never followed
     pid_t_ thread_pid;
     int_t signal;
     union sigval_ sig_value;
+    _Atomic bool deleting; // see posix_timer_callback
+    // CPU-time clocks: a host timer checks every 5ms how much has been used
+    int cpu_clock; // 0, CLOCK_PROCESS_CPUTIME_ID_ or CLOCK_THREAD_CPUTIME_ID_
+    pid_t_ cpu_tid;
+    _Atomic uint64_t cpu_next_us, cpu_interval_us;
 };
+// Stops and frees all of a process's POSIX timers, when it ends or execs
+void posix_timers_delete_all(struct tgroup *group);
+// Remembers the overrun of a timer signal that was just taken off the queue
+struct siginfo_;
+void posix_timer_note_received(struct task *task, const struct siginfo_ *info);
 
 // struct thread_group is way too long to type comfortably
 struct tgroup {
@@ -229,8 +241,16 @@ struct tgroup {
 
     struct tty *tty;
     struct timer *itimer;
-#define TIMERS_MAX 16
-    struct posix_timer posix_timers[TIMERS_MAX];
+    // POSIX timers, by id. Grows up to RLIMIT_SIGPENDING. Locked by
+    // posix_timers_lock, which is taken before a timer's own lock (a timer's
+    // callback takes pids_lock and group->lock, so it can't be group->lock).
+    lock_t posix_timers_lock;
+    struct posix_timer **posix_timers;
+    unsigned posix_timers_size;
+    // timer id << 32 | overrun of the last signal received from it, for
+    // timer_getoverrun; written when the signal is taken off the queue
+#define TIMER_OVERRUN_SLOTS 64
+    _Atomic uint64_t timer_overrun[TIMER_OVERRUN_SLOTS];
 
     struct rlimit_ limits[RLIMIT_NLIMITS_];
     struct timer *cpu_timer; // enforces RLIMIT_CPU, locked by pids_lock

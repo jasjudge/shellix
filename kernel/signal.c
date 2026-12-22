@@ -454,9 +454,20 @@ static void tell_parent(void) {
             wanted = !(parent->sighand->action[SIGCHLD_].flags & SA_NOCLDSTOP_);
             unlock(&parent->sighand->lock);
         }
-        // TODO add siginfo
-        if (wanted)
-            send_signal(parent, current->group->leader->exit_signal, SIGINFO_NIL);
+        if (wanted) {
+            // CLD_STOPPED with the signal that stopped it, or CLD_CONTINUED
+            lock(&current->group->lock);
+            bool stopped = current->group->stopped;
+            int stop_sig = (current->group->group_exit_code >> 8) & 0xff;
+            unlock(&current->group->lock);
+            struct siginfo_ info = {
+                .code = stopped ? CLD_STOPPED_ : CLD_CONTINUED_,
+                .child.pid = current->group->leader->pid,
+                .child.uid = current->uid,
+                .child.status = stopped ? stop_sig : SIGCONT_,
+            };
+            send_signal(parent, current->group->leader->exit_signal, info);
+        }
     }
     unlock(&pids_lock);
 }
@@ -490,6 +501,7 @@ void receive_signals(void) {
             continue;
         list_remove(&sigqueue->queue);
         sigset_del(&current->pending, sig);
+        posix_timer_note_received(current, &sigqueue->info);
 
         if (current->ptrace.traced && sig != SIGKILL_) {
             // This notifies the parent, goes to sleep, and waits for the
@@ -824,6 +836,7 @@ bool signal_dequeue(struct task *task, sigset_t_ set, struct siginfo_ *info) {
     list_remove(&found->queue);
     *info = found->info;
     free(found);
+    posix_timer_note_received(task, info);
 
     // There can be more than one of the same realtime signal
     list_for_each_entry(&task->queue, sigqueue, queue)

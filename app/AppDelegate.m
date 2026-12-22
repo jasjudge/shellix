@@ -98,6 +98,7 @@ static void shellix_memory_governor_tick(bool pressureCritical, const char *even
     uint64_t avail = (uint64_t) os_proc_available_memory();
     if (footprint != 0 && avail != 0) // else the kernel's staleness rule handles a dead feed
         shellix_set_memory_status(footprint + avail, avail, pressureCritical);
+    shellix_oom_check();
     if (footprint == 0)
         return;
     // avail is 0 when iOS doesn't say (the simulator): logged without a limit

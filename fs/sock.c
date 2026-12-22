@@ -489,6 +489,8 @@ static int unix_socket_get(const char *path_raw, struct fd *bind_fd, uint32_t *s
             mode &= ~fs->umask;
             unlock(&fs->lock);
             err = mount->fs->mknod(mount, path, S_IFSOCK | mode, 0);
+            if (err == _EEXIST)
+                err = _EADDRINUSE; // what Linux says for a taken name
             if (err < 0)
                 goto out;
             inotify_name_event(mount, path, IN_CREATE_, 0);
@@ -533,30 +535,29 @@ out:
 }
 
 // Dan Bernstein's simple and decently effective hash function
-static uint32_t str_hash(const char *str) {
-    uint32_t hash = 5381;
-    for (int i = 0; str[i] != '\0'; i++) {
-        hash = 33 * hash ^ str[i];
-    }
-    return hash;
-}
 
 // The abstract socket namespace is a lot simpler than it sounds: if the first
 // byte of the path is a null byte, then it gets looked up in this hashtable
 // instead of the filesystem.
 
+// A name belongs to the socket bound to it, and is freed when that socket is
+// closed. Connecting only looks it up: before, every connect also took a
+// reference that was never given back, so the name stayed taken for good.
 struct unix_abstract {
-    unsigned refcount;
     uint32_t hash;
     uint32_t socket_id;
     struct list links;
+    size_t len;
+    char name[];
 };
 #define ABSTRACT_HASH_SIZE 1024
 static struct list abstract_hash[ABSTRACT_HASH_SIZE];
 static lock_t unix_abstract_lock = LOCK_INITIALIZER;
 
-static int unix_abstract_get(const char *name, struct fd *bind_fd, uint32_t *socket_id) {
-    uint32_t hash = str_hash(name);
+static int unix_abstract_get(const char *name, size_t len, struct fd *bind_fd, uint32_t *socket_id) {
+    uint32_t hash = 2166136261u;
+    for (size_t i = 0; i < len; i++)
+        hash = (hash ^ (unsigned char) name[i]) * 16777619u;
     lock(&unix_abstract_lock);
     struct unix_abstract *sock_tmp;
     struct unix_abstract *sock = NULL;
@@ -564,43 +565,44 @@ static int unix_abstract_get(const char *name, struct fd *bind_fd, uint32_t *soc
     if (list_null(bucket))
         list_init(bucket);
     list_for_each_entry(bucket, sock_tmp, links) {
-        if (sock_tmp->hash == hash) {
+        // abstract names can hold any bytes, null bytes too
+        if (sock_tmp->hash == hash && sock_tmp->len == len && memcmp(sock_tmp->name, name, len) == 0) {
             sock = sock_tmp;
             break;
         }
     }
 
-    if (bind_fd != NULL && sock != NULL) {
+    if (bind_fd == NULL) {
+        int err = sock == NULL ? _ECONNREFUSED : 0;
+        if (sock != NULL)
+            *socket_id = sock->socket_id;
         unlock(&unix_abstract_lock);
-        return _EEXIST;
+        return err;
     }
-    if (bind_fd == NULL && sock == NULL) {
+    if (sock != NULL) {
         unlock(&unix_abstract_lock);
-        return _ENOENT;
+        return _EADDRINUSE;
     }
-
+    sock = malloc(sizeof(struct unix_abstract) + len);
     if (sock == NULL) {
-        sock = malloc(sizeof(struct unix_abstract));
-        sock->refcount = 0;
-        sock->hash = hash;
-        sock->socket_id = unix_socket_next_id();
-        list_add(bucket, &sock->links);
+        unlock(&unix_abstract_lock);
+        return _ENOMEM;
     }
-
-    sock->refcount++;
+    sock->hash = hash;
+    sock->len = len;
+    memcpy(sock->name, name, len);
+    sock->socket_id = unix_socket_next_id();
+    list_add(bucket, &sock->links);
     unlock(&unix_abstract_lock);
     *socket_id = sock->socket_id;
-    if (bind_fd != NULL)
-        bind_fd->socket.unix_name_abstract = sock;
+    bind_fd->socket.unix_name_abstract = sock;
     return 0;
 }
 
 static void unix_abstract_release(struct unix_abstract *name) {
     lock(&unix_abstract_lock);
-    if (--name->refcount == 0) {
-        list_remove(&name->links);
-        free(name);
-    }
+    list_remove(&name->links);
+    free(name);
     unlock(&unix_abstract_lock);
 }
 
@@ -645,7 +647,7 @@ static int sockaddr_read_bind(addr_t sockaddr_addr, void *sockaddr, uint_t *sock
                 err = unix_socket_get(path, bind_fd, &socket_id);
             } else {
                 STRACE(" unix abstract socket %s", path + 1);
-                err = unix_abstract_get(path + 1, bind_fd, &socket_id);
+                err = unix_abstract_get(path + 1, path_size - 1, bind_fd, &socket_id);
             }
             if (err < 0)
                 return err;
@@ -1424,6 +1426,36 @@ int_t sys_shutdown(fd_t sock_fd, dword_t how) {
 
 #define DEFAULT_TCP_CONGESTION "cubic"
 
+// Options iOS has nothing for, which programs set (nginx, gRPC, libpq, HTTP/2
+// stacks) and fail on if they're refused. Like Linux, they're accepted and
+// read back; they just don't change what the connection does.
+static int32_t *sock_remembered_opt(struct fd *sock, int level, int option) {
+    static const struct { int level, option; } opts[] = {
+        {SOL_SOCKET_, SO_PRIORITY_}, {SOL_SOCKET_, SO_MARK_},
+        {IPPROTO_TCP, TCP_DEFER_ACCEPT_}, {IPPROTO_TCP, TCP_SYNCNT_},
+        {IPPROTO_TCP, TCP_LINGER2_}, {IPPROTO_TCP, TCP_WINDOW_CLAMP_},
+        {IPPROTO_TCP, TCP_QUICKACK_}, {IPPROTO_TCP, TCP_USER_TIMEOUT_},
+        {IPPROTO_TCP, TCP_FASTOPEN_}, {IPPROTO_IP, IP_FREEBIND_},
+        {IPPROTO_IP, IP_TRANSPARENT_},
+    };
+    for (unsigned i = 0; i < sizeof(opts) / sizeof(opts[0]); i++)
+        if (opts[i].level == level && opts[i].option == option)
+            return &sock->socket.remembered_opts[i];
+    return NULL;
+}
+
+// Darwin answers on/off options with the option's flag bit (8 for
+// SO_KEEPALIVE); Linux says 1
+static bool sock_opt_is_boolean(int level, int option) {
+    if (level == SOL_SOCKET_)
+        return option == SO_REUSEADDR_ || option == SO_REUSEPORT_ || option == SO_KEEPALIVE_ ||
+            option == SO_BROADCAST_ || option == SO_DONTROUTE_ || option == SO_OOBINLINE_ ||
+            option == SO_TIMESTAMP_;
+    if (level == IPPROTO_TCP)
+        return option == TCP_NODELAY_ || option == TCP_CORK_;
+    return false;
+}
+
 int_t sys_setsockopt(fd_t sock_fd, dword_t level, dword_t option, addr_t value_addr, dword_t value_len) {
     STRACE("setsockopt(%d, %d, %d, 0x%x, %d)", sock_fd, level, option, value_addr, value_len);
     struct fd *sock = sock_getfd(sock_fd);
@@ -1500,9 +1532,17 @@ int_t sys_setsockopt(fd_t sock_fd, dword_t level, dword_t option, addr_t value_a
     }
 #endif
 
+    int32_t *remembered = sock_remembered_opt(sock, level, option);
+    if (remembered != NULL) {
+        if (value_len < sizeof(int32_t))
+            return _EINVAL;
+        memcpy(remembered, value, sizeof(int32_t));
+        return 0;
+    }
+
     int real_opt = sock_opt_to_real(option, level);
     if (real_opt < 0)
-        return _EINVAL;
+        return _ENOPROTOOPT; // what Linux says for an option it doesn't know
     int real_level = sock_level_to_real(level);
     if (real_level < 0)
         return _EINVAL;
@@ -1646,10 +1686,20 @@ int_t sys_getsockopt(fd_t sock_fd, dword_t level, dword_t option, addr_t value_a
             value_len = sizeof(struct tcp_info_);
         memcpy(value, &info, value_len);
 #endif
+    } else if (sock_remembered_opt(sock, level, option) != NULL) {
+        if (value_len < sizeof(int32_t))
+            return _EINVAL;
+        memcpy(value, sock_remembered_opt(sock, level, option), sizeof(int32_t));
+        value_len = sizeof(int32_t);
+    } else if (level == SOL_SOCKET_ && option == SO_INCOMING_CPU_) {
+        if (value_len < sizeof(int32_t))
+            return _EINVAL;
+        *(int32_t *) value = 0;
+        value_len = sizeof(int32_t);
     } else {
         int real_opt = sock_opt_to_real(option, level);
         if (real_opt < 0)
-            return _EINVAL;
+            return _ENOPROTOOPT;
         int real_level = sock_level_to_real(level);
         if (real_level < 0)
             return _EINVAL;
@@ -1657,6 +1707,8 @@ int_t sys_getsockopt(fd_t sock_fd, dword_t level, dword_t option, addr_t value_a
         int err = getsockopt(sock->real_fd, real_level, real_opt, value, &value_len);
         if (err < 0)
             return errno_map();
+        if (sock_opt_is_boolean(level, option) && value_len >= sizeof(int32_t) && *(int32_t *) value != 0)
+            *(int32_t *) value = 1;
     }
 
     if (user_put(len_addr, value_len))

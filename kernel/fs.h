@@ -152,6 +152,7 @@ bool mount_param_flag(const char *info, const char *flag);
 
 // generic ioctls
 #define FIONREAD_ 0x541b
+#define TIOCOUTQ_ 0x5411
 #define FIONBIO_ 0x5421
 #define FIONCLEX_ 0x5450
 #define FIOCLEX_ 0x5451

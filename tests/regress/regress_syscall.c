@@ -37,6 +37,8 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <stddef.h>
+#include <netinet/tcp.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -1685,6 +1687,226 @@ static void test_big_datagrams(void) {
     unlink(addr.sun_path);
 }
 
+// Build 851: things found by running programs on the phone
+static volatile int t851_hits, t851_overrun;
+static void t851_handler(int sig, siginfo_t *si, void *ctx) {
+    (void) sig; (void) ctx;
+    t851_hits++;
+    t851_overrun += si->si_overrun;
+}
+static volatile int t851_callbacks;
+static void t851_thread_cb(union sigval v) { (void) v; t851_callbacks++; }
+static double t851_now(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec + t.tv_nsec / 1e9;
+}
+
+static void test_posix_timers_851(void) {
+    section("POSIX timers belong to their own process");
+    // Processes that end with a timer still set, and others deleting theirs,
+    // used to set off a timer in another process (coreutils timeout ended early)
+    pid_t victim = fork();
+    if (victim == 0) {
+        sigset_t s;
+        sigemptyset(&s);
+        sigaddset(&s, SIGALRM);
+        sigprocmask(SIG_BLOCK, &s, NULL);
+        timer_t t;
+        timer_create(CLOCK_REALTIME, NULL, &t);
+        struct itimerspec its = {.it_value = {20, 0}};
+        timer_settime(t, 0, &its, NULL);
+        struct timespec wait = {3, 0};
+        _exit(sigtimedwait(&s, NULL, &wait) == SIGALRM ? 1 : 0);
+    }
+    for (int i = 0; i < 40; i++) {
+        if (fork() == 0) {
+            timer_t t;
+            struct sigevent ev = {.sigev_notify = SIGEV_SIGNAL, .sigev_signo = SIGALRM};
+            timer_create(CLOCK_MONOTONIC, &ev, &t);
+            struct itimerspec its = {.it_value = {0, 20000000}};
+            timer_settime(t, 0, &its, NULL);
+            if (i % 2)
+                timer_delete(t);
+            _exit(0);
+        }
+        wait(NULL);
+        if (fork() == 0) {
+            usleep(30000);
+            _exit(0);
+        }
+        wait(NULL);
+    }
+    int status;
+    waitpid(victim, &status, 0);
+    check(WIFEXITED(status) && WEXITSTATUS(status) == 0, "another process's timers don't set off this one's");
+
+    section("POSIX timers: count, overrun, threads, CPU time");
+    int n = 0;
+    timer_t many[1100];
+    struct sigevent none = {.sigev_notify = SIGEV_NONE};
+    while (n < 1100 && timer_create(CLOCK_MONOTONIC, &none, &many[n]) == 0)
+        n++;
+    int err = errno;
+    check(n >= 1000, "more than 16 timers in one process");
+    check(n == 1100 || err == EAGAIN, "too many timers -> EAGAIN");
+    for (int i = 0; i < n; i++)
+        timer_delete(many[i]);
+
+    struct sigaction sa = {.sa_sigaction = t851_handler, .sa_flags = SA_SIGINFO}, old;
+    sigaction(SIGRTMIN, &sa, &old);
+    struct sigevent ev = {.sigev_notify = SIGEV_SIGNAL, .sigev_signo = SIGRTMIN};
+    timer_t t;
+    timer_create(CLOCK_MONOTONIC, &ev, &t);
+    sigset_t s;
+    sigemptyset(&s);
+    sigaddset(&s, SIGRTMIN);
+    sigprocmask(SIG_BLOCK, &s, NULL);
+    t851_hits = t851_overrun = 0;
+    struct itimerspec its = {.it_value = {0, 10000000}, .it_interval = {0, 10000000}};
+    timer_settime(t, 0, &its, NULL);
+    usleep(300000);
+    sigprocmask(SIG_UNBLOCK, &s, NULL);
+    int overrun = timer_getoverrun(t);
+    timer_delete(t);
+    check(t851_hits == 1, "a blocked timer leaves one signal, not one per expiry");
+    check(t851_overrun > 15 && overrun == t851_overrun, "and counts the others as overrun");
+    sigaction(SIGRTMIN, &old, NULL);
+
+    t851_callbacks = 0;
+    struct sigevent tev = {.sigev_notify = SIGEV_THREAD, .sigev_notify_function = t851_thread_cb};
+    check(timer_create(CLOCK_MONOTONIC, &tev, &t) == 0, "SIGEV_THREAD timer");
+    struct itimerspec p = {.it_value = {0, 50000000}, .it_interval = {0, 50000000}};
+    timer_settime(t, 0, &p, NULL);
+    usleep(500000);
+    timer_delete(t);
+    check(t851_callbacks >= 5, "SIGEV_THREAD callbacks run");
+
+    struct sigevent cpu_ev = {.sigev_notify = SIGEV_SIGNAL, .sigev_signo = SIGRTMIN};
+    sigaction(SIGRTMIN, &sa, &old);
+    check(timer_create(CLOCK_PROCESS_CPUTIME_ID, &cpu_ev, &t) == 0, "timer on CLOCK_PROCESS_CPUTIME_ID");
+    t851_hits = 0;
+    struct itimerspec c = {.it_value = {0, 100000000}};
+    timer_settime(t, 0, &c, NULL);
+    usleep(300000);
+    check(t851_hits == 0, "sleeping uses no CPU time, so it hasn't fired");
+    double start = t851_now();
+    while (!t851_hits && t851_now() - start < 5)
+        ;
+    check(t851_hits == 1, "fires after 0.1s of CPU time");
+    timer_delete(t);
+    sigaction(SIGRTMIN, &old, NULL);
+}
+
+static void test_sigchld_info_851(void) {
+    section("SIGCHLD says how the child ended");
+    sigset_t s, olds;
+    sigemptyset(&s);
+    sigaddset(&s, SIGCHLD);
+    sigprocmask(SIG_BLOCK, &s, &olds);
+    siginfo_t si;
+    struct timespec wait = {5, 0};
+    pid_t p = fork();
+    if (p == 0)
+        _exit(7);
+    sigtimedwait(&s, &si, &wait);
+    check(si.si_code == CLD_EXITED && si.si_status == 7 && si.si_pid == p, "exit 7 -> CLD_EXITED, status 7");
+    waitpid(p, NULL, 0);
+    p = fork();
+    if (p == 0) {
+        kill(getpid(), SIGKILL);
+        pause();
+    }
+    sigtimedwait(&s, &si, &wait);
+    check(si.si_code == CLD_KILLED && si.si_status == SIGKILL, "SIGKILL -> CLD_KILLED, status 9");
+    waitpid(p, NULL, 0);
+    sigprocmask(SIG_SETMASK, &olds, NULL);
+}
+
+static int t851_abstract(const char *name, size_t len, int do_bind) {
+    struct sockaddr_un a = {.sun_family = AF_UNIX};
+    memcpy(a.sun_path + 1, name, len);
+    socklen_t l = offsetof(struct sockaddr_un, sun_path) + 1 + len;
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    int r = do_bind ? bind(fd, (void *) &a, l) : connect(fd, (void *) &a, l);
+    if (r < 0) {
+        int e = errno;
+        close(fd);
+        errno = e;
+        return -1;
+    }
+    if (do_bind)
+        listen(fd, 4);
+    return fd;
+}
+
+static void test_abstract_names_851(void) {
+    section("abstract unix socket names");
+    int l = t851_abstract("regress-851", 11, 1);
+    check(l >= 0, "bind an abstract name");
+    check(t851_abstract("regress-851", 11, 1) < 0 && errno == EADDRINUSE, "binding it twice -> EADDRINUSE");
+    int c = t851_abstract("regress-851", 11, 0);
+    check(c >= 0, "connect to it");
+    close(l);
+    l = t851_abstract("regress-851", 11, 1);
+    check(l >= 0, "the name is free again once the listener is closed, after a connection");
+    close(l);
+    close(c);
+    check(t851_abstract("regress-851-none", 16, 0) < 0 && errno == ECONNREFUSED, "connecting to no one -> ECONNREFUSED");
+}
+
+static void test_misc_851(void) {
+    section("close_range, terminal timeouts, RLIMIT_AS, socket options");
+    int fd = dup(0);
+    dup2(fd, 60);
+    check(syscall(SYS_close_range, 3, ~0U, 0) == 0 && fcntl(60, F_GETFD) < 0, "close_range(3, ~0U) closes everything above 2");
+
+    int m = posix_openpt(O_RDWR | O_NOCTTY);
+    grantpt(m);
+    unlockpt(m);
+    int sl = open(ptsname(m), O_RDWR | O_NOCTTY);
+    struct termios t;
+    tcgetattr(sl, &t);
+    check(cfgetospeed(&t) == B38400 && t.c_line == 0, "a new terminal is 38400 baud, line 0");
+    int q = -1;
+    check(ioctl(sl, TIOCOUTQ, &q) == 0 && q == 0, "TIOCOUTQ");
+    cfmakeraw(&t);
+    t.c_cc[VMIN] = 0;
+    t.c_cc[VTIME] = 3;
+    tcsetattr(sl, TCSANOW, &t);
+    char b[8];
+    double start = t851_now();
+    ssize_t n = read(sl, b, sizeof(b));
+    double took = t851_now() - start;
+    check(n == 0 && took > 0.25 && took < 1, "VMIN 0, VTIME 3: waits 0.3s, then gives 0 bytes");
+    close(sl);
+    close(m);
+
+    pid_t p = fork();
+    if (p == 0) {
+        struct rlimit r = {64 << 20, 64 << 20};
+        setrlimit(RLIMIT_AS, &r);
+        void *big = mmap(NULL, 200 << 20, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        _exit(big == MAP_FAILED && errno == ENOMEM ? 0 : 1);
+    }
+    int status;
+    waitpid(p, &status, 0);
+    check(WIFEXITED(status) && WEXITSTATUS(status) == 0, "RLIMIT_AS refuses a mapping above it");
+
+    int sock = socket(AF_INET, SOCK_STREAM, 0);
+    int one = 1, v = 0;
+    socklen_t vl = sizeof(v);
+    setsockopt(sock, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof(one));
+    getsockopt(sock, SOL_SOCKET, SO_KEEPALIVE, &v, &vl);
+    check(v == 1, "SO_KEEPALIVE reads back as 1");
+    int ms = 5000;
+    vl = sizeof(v);
+    check(setsockopt(sock, IPPROTO_TCP, TCP_USER_TIMEOUT, &ms, sizeof(ms)) == 0 &&
+            getsockopt(sock, IPPROTO_TCP, TCP_USER_TIMEOUT, &v, &vl) == 0 && v == 5000, "TCP_USER_TIMEOUT");
+    check(setsockopt(sock, IPPROTO_TCP, TCP_CORK, &one, sizeof(one)) == 0, "TCP_CORK");
+    close(sock);
+}
+
 int main(int argc, char **argv) {
     // Optional extra path to check stat/fstat on, e.g. a fakefs mount point.
     const char *extra_path = argc > 1 ? argv[1] : NULL;
@@ -1751,6 +1973,10 @@ int main(int argc, char **argv) {
     test_signal_still_interrupts();
     test_waitid_siginfo();
     test_posix_timer_sigev_signal();
+    test_posix_timers_851();
+    test_sigchld_info_851();
+    test_abstract_names_851();
+    test_misc_851();
 
     printf("\n================ RESULT ================\n");
     printf("  PASS: %d    FAIL: %d\n", pass, fail);

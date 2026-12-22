@@ -348,6 +348,15 @@ static uint64_t shellix_cli_host_ram(void) {
     return bytes;
 }
 
+// SHELLIX_MEMORY_LIMIT_MB: act as if the app could only use this much, to
+// try what happens when memory runs out (like on a phone)
+static uint64_t shellix_cli_limit(uint64_t ram) {
+    const char *mb = getenv("SHELLIX_MEMORY_LIMIT_MB");
+    if (mb != NULL && atoll(mb) > 0)
+        return (uint64_t) atoll(mb) << 20;
+    return (uint64_t) ((double) ram * 0.8);
+}
+
 static void shellix_cli_memory_governor_tick(void) {
     uint64_t ram = shellix_cli_host_ram();
     uint64_t footprint = shellix_cli_phys_footprint();
@@ -356,9 +365,10 @@ static void shellix_cli_memory_governor_tick(void) {
     // Leave a slice of RAM to the rest of the system rather than letting the
     // guest believe every byte is its own; the guest share matches the 0.8 the
     // iOS side uses for the same reason.
-    uint64_t limit = (uint64_t)((double)ram * 0.8);
+    uint64_t limit = shellix_cli_limit(ram);
     uint64_t avail = limit > footprint ? limit - footprint : 0;
     shellix_set_memory_status(limit, avail, false);
+    shellix_oom_check();
 }
 
 static void *shellix_cli_memory_governor_thread(void *arg) {
@@ -366,7 +376,7 @@ static void *shellix_cli_memory_governor_thread(void *arg) {
     for (;;) {
         shellix_cli_memory_governor_tick();
         uint64_t ram = shellix_cli_host_ram(), footprint = shellix_cli_phys_footprint();
-        uint64_t limit = (uint64_t) ((double) ram * 0.8);
+        uint64_t limit = shellix_cli_limit(ram);
         flightlog_tick(footprint, limit > footprint ? limit - footprint : 0, NULL);
         usleep(250 * 1000);
     }

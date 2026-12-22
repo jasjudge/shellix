@@ -11,6 +11,7 @@
 #include "kernel/memory.h"
 #include "util/verbosetrace.h"
 #include "kernel/mm.h"
+#include "kernel/resource.h"
 
 #if ANON_MMAP_LIMIT_PAGES > 0
 _Atomic long anon_page_count;
@@ -36,6 +37,8 @@ static _Atomic int shellix_mem_state_v = SHELLIX_MEM_OK;
 static _Atomic uint64_t shellix_mem_limit_v;
 static _Atomic uint64_t shellix_mem_avail_v;
 static _Atomic uint64_t shellix_mem_stamp_ms;
+static _Atomic uint64_t shellix_mem_brake_since_ms; // when the brake came on
+static _Atomic uint64_t shellix_mem_refused_ms;     // the last refused allocation
 
 // Feed staleness window. A sampler that stops updating for this long is
 // treated as dead and the brake engages — the governor must fail closed.
@@ -69,6 +72,8 @@ void shellix_set_memory_status(uint64_t limit_bytes, uint64_t avail_bytes, bool 
     atomic_store(&shellix_mem_limit_v, limit_bytes);
     atomic_store(&shellix_mem_avail_v, avail_bytes);
     atomic_store(&shellix_mem_state_v, next);
+    if (next == SHELLIX_MEM_BRAKE && prev != SHELLIX_MEM_BRAKE)
+        atomic_store(&shellix_mem_brake_since_ms, shellix_monotonic_ms());
     atomic_store(&shellix_mem_stamp_ms, shellix_monotonic_ms());
     if (next != prev)
         printk("mem: brake %s — footprint %lu MB / limit %lu MB (avail %lu MB)%s\n",
@@ -85,6 +90,58 @@ bool shellix_get_memory_status(uint64_t *limit_bytes, uint64_t *avail_bytes) {
     *limit_bytes = atomic_load(&shellix_mem_limit_v);
     *avail_bytes = atomic_load(&shellix_mem_avail_v);
     return true;
+}
+
+void proc_count_pages(struct task *task, unsigned long *total, unsigned long *resident, unsigned long *shared);
+
+void shellix_oom_check(void) {
+    if (!shellix_footprint_mode() || atomic_load(&shellix_mem_state_v) != SHELLIX_MEM_BRAKE)
+        return;
+    uint64_t now = shellix_monotonic_ms();
+    // only when memory is really being refused, not just because the brake is on
+    if (now - atomic_load(&shellix_mem_refused_ms) > 1000 || now - atomic_load(&shellix_mem_brake_since_ms) < 1000)
+        return;
+    // one at a time: give the last one's memory time to come back
+    static uint64_t last_kill_ms;
+    if (last_kill_ms != 0 && now - last_kill_ms < 3000)
+        return;
+    uint64_t limit = atomic_load(&shellix_mem_limit_v);
+    uint64_t used = limit - atomic_load(&shellix_mem_avail_v);
+    long limit_pages = (long) (limit / PAGE_SIZE);
+
+    // Linux's score: memory used, plus oom_score_adj thousandths of all memory
+    lock(&pids_lock);
+    struct task *victim = NULL;
+    long victim_score = 0;
+    unsigned long victim_resident = 0;
+    for (pid_t_ pid = 2; pid <= MAX_PID; pid++) { // never init
+        struct task *task = pid_get_task(pid);
+        if (task == NULL || task->pid != task->tgid || task->exiting || task->zombie)
+            continue;
+        if (task->group->oom_score_adj <= -1000)
+            continue;
+        unsigned long total, resident, shared;
+        lock(&task->general_lock);
+        proc_count_pages(task, &total, &resident, &shared);
+        unlock(&task->general_lock);
+        long score = (long) resident + (long) task->group->oom_score_adj * limit_pages / 1000;
+        if (score > victim_score) {
+            victim = task;
+            victim_score = score;
+            victim_resident = resident;
+        }
+    }
+    // Only a program that clearly is the problem: holding at least a quarter
+    // of what the app uses. Else (many middle-sized ones, or iOS's own use)
+    // refusing new memory is all that's done, as before.
+    if (victim != NULL && (uint64_t) victim_resident * PAGE_SIZE * 4 >= used) {
+        last_kill_ms = now;
+        printk("Out of memory: Killed process %d (%s), using %lu MB; the app was at %lu of %lu MB\n",
+                victim->pid, victim->comm, (unsigned long) ((uint64_t) victim_resident * PAGE_SIZE >> 20),
+                (unsigned long) (used >> 20), (unsigned long) (limit >> 20));
+        send_signal(victim, SIGKILL_, (struct siginfo_) {.code = SI_KERNEL_});
+    }
+    unlock(&pids_lock);
 }
 
 bool shellix_mem_commit_ok(uint64_t bytes) {
@@ -117,8 +174,10 @@ bool shellix_mem_commit_ok(uint64_t bytes) {
 // bit-for-bit as before.
 bool anon_pages_reserve(long pages) {
     if (shellix_footprint_mode()) {
-        if (!shellix_mem_commit_ok((uint64_t)pages * PAGE_SIZE))
+        if (!shellix_mem_commit_ok((uint64_t)pages * PAGE_SIZE)) {
+            atomic_store(&shellix_mem_refused_ms, shellix_monotonic_ms());
             return false;
+        }
         atomic_fetch_add(&anon_page_count, pages);
         anon_pages_precharged(pages);
         return true;
@@ -455,7 +514,18 @@ addr_t mmap_fd(struct fd *fd, addr_t addr, uint64_t len, dword_t prot, dword_t f
     return page << PAGE_BITS;
 }
 
+// RLIMIT_AS (ulimit -v): the most memory a process may have mapped. Lets
+// someone keep one program from using up the memory the whole app shares.
+static bool over_as_limit(struct mem *mem, uint64_t more_bytes) {
+    rlim_t_ limit = current->group->limits[RLIMIT_AS_].cur;
+    if (limit == RLIM_INFINITY_)
+        return false;
+    return (uint64_t) mem->page_count * PAGE_SIZE + more_bytes > limit;
+}
+
 static addr_t do_mmap(addr_t addr, uint64_t len, dword_t prot, dword_t flags, fd_t fd_no, qword_t offset) {
+    if (over_as_limit(current->mem, len))
+        return _ENOMEM;
     struct fd *fd = NULL;
     if (!(flags & MMAP_ANONYMOUS)) {
         fd = f_get(fd_no);
@@ -952,6 +1022,8 @@ addr_t sys_brk(addr_t new_brk) {
         // if the brk is 0x2000, page 0x2000 shouldn't be mapped, but it should be if the brk is 0x2001.
         page_t start = PAGE_ROUND_UP(old_brk);
         pages_t size = PAGE_ROUND_UP(new_brk) - PAGE_ROUND_UP(old_brk);
+        if (over_as_limit(&mm->mem, (uint64_t) size * PAGE_SIZE))
+            goto out;
         if (!pt_is_hole(&mm->mem, start, size))
             goto out;
 #if ANON_MMAP_LIMIT_PAGES > 0

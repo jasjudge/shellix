@@ -63,6 +63,7 @@ static struct task *construct_task(struct task *parent) {
     atomic_fetch_add_explicit(&shellix_live_guest_procs, 1, memory_order_relaxed);   // [T-shellix-freeze-watch]
     list_init(&group->threads);
     lock_init(&group->lock);
+    lock_init(&group->posix_timers_lock);
     cond_init(&group->child_exit);
     cond_init(&group->stopped_cond);
     memcpy(group->limits, init_rlimits, sizeof(init_rlimits));

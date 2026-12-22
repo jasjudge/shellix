@@ -181,9 +181,11 @@ static struct tgroup *tgroup_copy(struct tgroup *old_group) {
     group->cpu_itimer_interval_us[0] = group->cpu_itimer_interval_us[1] = 0;
     group->cpu_warned = 0;
     // POSIX timers are not inherited across fork
-    for (int i = 0; i < TIMERS_MAX; i++) {
-        group->posix_timers[i] = (struct posix_timer) {};
-    }
+    group->posix_timers = NULL;
+    group->posix_timers_size = 0;
+    lock_init(&group->posix_timers_lock);
+    for (int i = 0; i < TIMER_OVERRUN_SLOTS; i++)
+        group->timer_overrun[i] = 0;
     group->doing_group_exit = false;
     // a new process hasn't been stopped or continued, whatever its parent went through
     group->stopped = group->continued = group->tell_continued = false;

@@ -129,6 +129,10 @@ void shellix_set_memory_status(uint64_t limit_bytes, uint64_t avail_bytes, bool 
 struct fd;
 addr_t mmap_fd(struct fd *fd, addr_t addr, uint64_t len, dword_t prot, dword_t flags, qword_t offset);
 bool shellix_get_memory_status(uint64_t *limit_bytes, uint64_t *avail_bytes);
+// Like Linux's OOM killer: called by the memory governor after each sample.
+// When the brake has been refusing memory for a while and one program holds a
+// large part of it, that program gets SIGKILL, so the others can work again.
+void shellix_oom_check(void);
 // True once the host feed has been installed (footprint mode active).
 bool shellix_footprint_mode(void);
 // Admission check for `bytes` of new anonymous commitment. In legacy mode

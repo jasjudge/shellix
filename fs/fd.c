@@ -391,13 +391,16 @@ dword_t sys_fcntl(fd_t f, dword_t cmd, addr_t arg) {
 #define CLOSE_RANGE_CLOEXEC_ 0x04
 dword_t sys_close_range(uint32_t first, uint32_t last, uint32_t flags) {
     STRACE("close_range(%u, %u, 0x%x)", first, last, flags);
-    if (first > last)
+    if (first > last || (flags & ~(0x02 | CLOSE_RANGE_CLOEXEC_)))
         return _EINVAL;
     lock(&current->files->lock);
-    fd_t lim = current->files->size;
-    if ((fd_t)last >= lim) last = lim - 1;
+    // Unsigned, like Linux: ~0U ("everything from first on", the usual way
+    // to call it) used to turn into -1 here, so nothing was closed
+    uint32_t size = (uint32_t) current->files->size;
+    if (last >= size)
+        last = size - 1;
     int err = 0;
-    for (fd_t f = (fd_t)first; f <= (fd_t)last; f++) {
+    for (uint32_t f = first; f < size && f <= last; f++) {
         if (current->files->files[f] == NULL) continue;
         if (flags & CLOSE_RANGE_CLOEXEC_) {
             // Mark CLOEXEC instead of actually closing.

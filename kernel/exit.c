@@ -25,6 +25,8 @@ static void halt_system(void);
 // this no-op prevents an undefined symbol error.
 __attribute__((weak)) void restore_termios(void) {}
 
+static void waitid_decode_status(struct siginfo_ *info);
+
 static bool exit_tgroup(struct task *task) {
     struct tgroup *group = task->group;
     list_remove(&task->group_links);
@@ -36,6 +38,8 @@ static bool exit_tgroup(struct task *task) {
         // - locking pids_lock first, which do_exit did
         if (group->itimer)
             timer_free(group->itimer);
+        // Left running, they used to fire into whatever later got the group's memory
+        posix_timers_delete_all(group);
         cpu_limit_stop(group);
 
         // The group will be removed from its group and session by reap_if_zombie,
@@ -256,14 +260,16 @@ noreturn void do_exit(int status) {
             notify(&parent->group->child_exit);
             // Wake any pidfd poller waiting on this pid.
             pidfd_notify_exit(leader->pid);
+            // Like Linux: CLD_EXITED with the exit code, or CLD_KILLED with
+            // the signal, and the process's pid, not the last thread's
             struct siginfo_ info = {
-                .code = SI_KERNEL_,
-                .child.pid = current->pid,
+                .child.pid = leader->pid,
                 .child.uid = current->uid,
                 .child.status = current->exit_code,
                 .child.utime = clock_from_timeval(group_rusage.utime),
                 .child.stime = clock_from_timeval(group_rusage.stime),
             };
+            waitid_decode_status(&info);
             if (leader->exit_signal != 0)
                 send_signal(parent, leader->exit_signal, info);
         }

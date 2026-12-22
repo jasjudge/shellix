@@ -200,6 +200,24 @@ static inline int sock_flags_from_real(int real) {
 #define SOL_SOCKET_ 1
 
 #define SO_REUSEADDR_ 2
+#define SO_DONTROUTE_ 5
+#define SO_OOBINLINE_ 10
+#define SO_PRIORITY_ 12
+#define SO_RCVLOWAT_ 18
+#define SO_SNDLOWAT_ 19
+#define SO_MARK_ 36
+#define SO_INCOMING_CPU_ 49
+#define TCP_MAXSEG_ 2
+#define TCP_CORK_ 3
+#define TCP_SYNCNT_ 7
+#define TCP_LINGER2_ 8
+#define TCP_WINDOW_CLAMP_ 10
+#define TCP_QUICKACK_ 12
+#define TCP_USER_TIMEOUT_ 18
+#define TCP_FASTOPEN_ 23
+#define TCP_NOTSENT_LOWAT_ 25
+#define IP_FREEBIND_ 15
+#define IP_TRANSPARENT_ 19
 #define SO_TYPE_ 3
 #define SO_ERROR_ 4
 #define SO_BROADCAST_ 6
@@ -253,6 +271,10 @@ static inline int sock_opt_to_real(int fake, int level) {
             case 20: case SO_RCVTIMEO_: return SO_RCVTIMEO;
             case 21: case SO_SNDTIMEO_: return SO_SNDTIMEO;
             case SO_REUSEPORT_: return SO_REUSEPORT;
+            case SO_DONTROUTE_: return SO_DONTROUTE;
+            case SO_OOBINLINE_: return SO_OOBINLINE;
+            case SO_RCVLOWAT_: return SO_RCVLOWAT;
+            case SO_SNDLOWAT_: return SO_SNDLOWAT;
         } break;
         case IPPROTO_TCP: switch (fake) {
             case TCP_NODELAY_: return TCP_NODELAY;
@@ -263,7 +285,11 @@ static inline int sock_opt_to_real(int fake, int level) {
 #endif
             case TCP_KEEPINTVL_: return TCP_KEEPINTVL;
             case TCP_KEEPCNT_: return TCP_KEEPCNT;
-            case TCP_DEFER_ACCEPT_: return 0; // unimplemented
+            case TCP_MAXSEG_: return TCP_MAXSEG;
+#if defined(__APPLE__)
+            case TCP_CORK_: return TCP_NOPUSH; // the BSD name for it
+            case TCP_NOTSENT_LOWAT_: return TCP_NOTSENT_LOWAT;
+#endif
 #if defined(__linux__)
             case TCP_INFO_: return TCP_INFO;
             case TCP_CONGESTION_: return TCP_CONGESTION;

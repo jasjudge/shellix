@@ -81,6 +81,9 @@ struct fd {
             // alive while there is a listener.
             struct inode_data *unix_name_inode;
             struct unix_abstract *unix_name_abstract;
+            // Linux options iOS has no match for: kept, so reading them back
+            // gives what was set (see sock_remembered_opt)
+            int32_t remembered_opts[12];
             uint8_t unix_name_len;
             char unix_name[108];
             struct fd *unix_peer; // locked by peer_lock, for simplicity
