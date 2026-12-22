@@ -465,7 +465,9 @@ static bool name_affects_paths(struct mount *mount, const char *path) {
     struct statbuf stat;
     if (mount->fs->stat == NULL)
         return true;
-    int err = mount->fs->stat(mount, path, &stat);
+    // only the type matters, which the database has without asking iOS
+    int err = mount->fs->stat_owner ? mount->fs->stat_owner(mount, path, &stat) :
+        mount->fs->stat(mount, path, &stat);
     if (err == _ENOENT)
         return false;
     return err < 0 || S_ISDIR(stat.mode) || S_ISLNK(stat.mode);
