@@ -461,8 +461,13 @@ static int fakefs_setattr(struct mount *mount, const char *path, struct attr att
         db_rollback(fs);
         return _ENOENT;
     }
+    // tar, cp -a, npm and package managers set the owner and permissions of
+    // every file they write, usually to what they already are: then there's
+    // nothing to write, and no commit (the change time is still updated)
+    struct shellix_stat old = shellixstat;
     fake_stat_setattr(&shellixstat, attr);
-    inode_write_stat(fs, inode, &shellixstat);
+    if (memcmp(&old, &shellixstat, sizeof(old)) != 0)
+        inode_write_stat(fs, inode, &shellixstat);
     db_commit(fs);
     touch_ctime(mount->root_fd, path);
     return 0;
@@ -490,10 +495,17 @@ static int fakefs_fsetattr(struct fd *fd, struct attr attr) {
                 return 0;
         }
     }
-    db_begin_write(fs);
-    fake_stat_setattr(&shellixstat, attr);
-    inode_write_stat(fs, fd->fake_inode, &shellixstat);
-    db_commit(fs);
+    struct shellix_stat changed = shellixstat;
+    fake_stat_setattr(&changed, attr);
+    if (memcmp(&changed, &shellixstat, sizeof(changed)) != 0) {
+        db_begin_write(fs);
+        // read again under the write lock, in case it changed in between
+        if (inode_read_stat_if_exist(fs, fd->fake_inode, &shellixstat)) {
+            fake_stat_setattr(&shellixstat, attr);
+            inode_write_stat(fs, fd->fake_inode, &shellixstat);
+        }
+        db_commit(fs);
+    }
     touch_ctime(fd->real_fd, NULL);
     return 0;
 }
