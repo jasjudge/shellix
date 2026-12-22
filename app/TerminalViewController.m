@@ -189,11 +189,30 @@
 }
 
 - (void)startNewSession {
-    int err = [self startSession];
-    if (err < 0) {
-        [self showMessage:@"could not start session"
-                 subtitle:[NSString stringWithFormat:@"error code %d", err]];
-    }
+    // Starting the shell reads the filesystem (the terminal file, the shell
+    // program), which can wait a long time while other programs write a lot,
+    // like `git add` of thousands of files. On the main thread that froze the
+    // window, and iOS ended Shellix when a new window took over 10 seconds to
+    // appear. So it's done on another thread, and the window shows the
+    // terminal as soon as it's there.
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        queue = dispatch_queue_create("com.jasjudge.shellix.session-start", DISPATCH_QUEUE_SERIAL);
+    });
+    self.sessionTerminal = nil;
+    dispatch_async(queue, ^{
+        Terminal *terminal = nil;
+        int err = [self startSessionGettingTerminal:&terminal];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (terminal != nil)
+                self.sessionTerminal = terminal;
+            if (err < 0) {
+                [self showMessage:@"could not start session"
+                         subtitle:[NSString stringWithFormat:@"error code %d", err]];
+            }
+        });
+    });
 }
 
 - (void)reconnectSessionFromTerminalUUID:(NSUUID *)uuid {
@@ -206,35 +225,41 @@
     return self.terminal.uuid;
 }
 
-- (int)startSession {
+// Runs on the session-start queue. The process it makes is this thread's
+// current only until task_start gives it a thread of its own.
+- (int)startSessionGettingTerminal:(Terminal **)terminal_out {
     NSArray<NSString *> *command = UserPreferences.shared.launchCommand;
-
     int err = become_new_init_child();
     if (err < 0)
         return err;
+    err = [self startSessionAsCurrent:command terminal:terminal_out];
+    if (err == 0) {
+        // before it runs, so its end can't come before this is known
+        self.sessionPid = current->pid;
+        task_start(current);
+    }
+    current = NULL;
+    return err;
+}
+
+- (int)startSessionAsCurrent:(NSArray<NSString *> *)command terminal:(Terminal **)terminal_out {
     struct tty *tty;
-    self.sessionTerminal = nil;
     Terminal *terminal = [Terminal createPseudoTerminal:&tty];
     if (terminal == nil) {
         NSAssert(IS_ERR(tty), @"tty should be error");
         return (int) PTR_ERR(tty);
     }
-    self.sessionTerminal = terminal;
+    *terminal_out = terminal;
     NSString *stdioFile = [NSString stringWithFormat:@"/dev/pts/%d", tty->num];
-    err = create_stdio(stdioFile.fileSystemRepresentation, TTY_PSEUDO_SLAVE_MAJOR, tty->num);
+    int err = create_stdio(stdioFile.fileSystemRepresentation, TTY_PSEUDO_SLAVE_MAJOR, tty->num);
+    tty_release(tty);
     if (err < 0)
         return err;
-    tty_release(tty);
 
     char argv[4096];
     [Terminal convertCommand:command toArgs:argv limitSize:sizeof(argv)];
     const char *envp = "TERM=xterm-256color\0";
-    err = do_execve(command[0].UTF8String, command.count, argv, envp);
-    if (err < 0)
-        return err;
-    self.sessionPid = current->pid;
-    task_start(current);
-    return 0;
+    return do_execve(command[0].UTF8String, command.count, argv, envp);
 }
 
 - (void)processExited:(NSNotification *)notif {
@@ -256,7 +281,6 @@
             return;
         }
     }
-    current = NULL; // it's been freed
     [self startNewSession];
 }
 

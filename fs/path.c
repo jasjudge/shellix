@@ -232,7 +232,7 @@ static int __path_normalize(const char *at_path, const char *path, char *out, in
             struct mount *mount = find_mount_and_trim_path(possible_symlink);
             assert(path_is_normalized(possible_symlink));
             // Links in /proc, like /proc/self, aren't the same for everyone
-            if (mount->fs == &procfs)
+            if (mount->fs == &procfs || mount->fs == &sysfs)
                 *cacheable = false;
             int res = _EINVAL;
             if (mount->fs->readlink)

@@ -21,6 +21,7 @@ struct fakefs_db {
         sqlite3_stmt *path_link;
         sqlite3_stmt *path_unlink;
         sqlite3_stmt *path_rename;
+        sqlite3_stmt *path_rename_one;
         sqlite3_stmt *path_has_children;
         sqlite3_stmt *path_from_inode;
         sqlite3_stmt *try_cleanup_inode;
@@ -36,6 +37,8 @@ struct fakefs_db {
     // Memory cache of what's in the database, see fake-db.c. NULL if none.
     struct fake_cache *cache;
     int change_token; // Darwin notification token, -1 if none
+    // Copies the journal into the database in the background, see fake-db.c
+    struct fake_checkpointer *checkpointer;
 };
 
 // Set by the Files extension: after each write it commits, it tells the app,
@@ -82,6 +85,9 @@ void inode_note_orphan(struct fakefs_db *fs, inode_t inode);
 // After the cleanup of `inode` ran (whether or not it deleted the stats row).
 void inode_clear_orphan(struct fakefs_db *fs, inode_t inode);
 void path_rename(struct fakefs_db *fs, const char *src, const char *dst);
+// The same for something that can't have anything under it (not a folder):
+// one row changes, and only those two names leave the cache
+void path_rename_one(struct fakefs_db *fs, const char *src, const char *dst);
 // After a statement that the functions above don't know about changed `inode`
 void fake_cache_forget_inode(struct fakefs_db *fs, inode_t inode);
 

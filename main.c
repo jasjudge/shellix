@@ -511,6 +511,7 @@ int main(int argc, char *const argv[]) {
     videoenc_init();
 #endif
     do_mount(&procfs, "proc", "/proc", "", 0);
+    do_mount(&sysfs, "sysfs", "/sys", "", 0);
     do_mount(&devptsfs, "devpts", "/dev/pts", "", 0);
     task_run_current();
 }

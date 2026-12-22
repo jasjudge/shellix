@@ -5,6 +5,7 @@
 #include <sys/stat.h>
 #include "kernel/memory.h"
 #include "kernel/calls.h"
+#include "kernel/mm.h"
 #include "fs/proc.h"
 #include "fs/fd.h"
 #include "fs/real.h"
@@ -464,6 +465,30 @@ static int proc_pid_oom_score_adj_show(struct proc_entry *entry, struct proc_dat
     proc_put_task(task);
     return 0;
 }
+// Like Linux: the share of memory used, in thousandths, plus oom_score_adj.
+// The one with the highest is what the out-of-memory killer picks.
+static int proc_pid_oom_score_show(struct proc_entry *entry, struct proc_data *buf) {
+    struct task *task = proc_get_task(entry);
+    if (task == NULL)
+        return _ESRCH;
+    unsigned long total, resident, shared;
+    count_pages(task, &total, &resident, &shared);
+    int adj = task->group->oom_score_adj;
+    proc_put_task(task);
+    uint64_t limit, available;
+    if (!shellix_get_memory_status(&limit, &available))
+        limit = get_mem_usage().total;
+    long limit_pages = (long) (limit / PAGE_SIZE);
+    long score = limit_pages > 0 ? (long) resident * 1000 / limit_pages : 0;
+    score += adj;
+    if (adj <= -1000 || score < 0)
+        score = 0;
+    if (score > 2000)
+        score = 2000;
+    proc_printf(buf, "%ld\n", score);
+    return 0;
+}
+
 static ssize_t proc_pid_oom_score_adj_pwrite(struct proc_entry *entry, struct proc_data *data, off_t UNUSED(offset)) {
     char text[16] = "";
     if (data->size >= sizeof(text))
@@ -754,6 +779,7 @@ static int proc_pid_root_readlink(struct proc_entry *entry, char *buf) {
     {"mem", .pread = proc_pid_mem_pread, .pwrite = proc_pid_mem_pwrite, .show = proc_pid_mem_show}, \
     {"mountinfo", .show = proc_show_mountinfo}, \
     {"mounts", .show = proc_show_mounts}, \
+    {"oom_score", .show = proc_pid_oom_score_show}, \
     {"oom_score_adj", S_IFREG | 0644, .show = proc_pid_oom_score_adj_show, .pwrite = proc_pid_oom_score_adj_pwrite}, \
     {"root", S_IFLNK, .readlink = proc_pid_root_readlink}, \
     {"stat", .show = stat_show_fn}, \

@@ -252,6 +252,14 @@ int poll_mod_fd(struct poll *poll, struct fd *fd, int fd_no, int types, union po
     poll_fd->oneshot_fired = false; // EPOLL_CTL_MOD re-arms a fired oneshot
 
     if (poll_fd_is_real(poll_fd)) {
+#if HAVE_KQUEUE
+        // xnu keeps EV_CLEAR (wake once) from the first EV_ADD, so a
+        // registration that began hangup-only or edge-triggered would stay
+        // that way after a change to level-triggered, and a second waiter
+        // wasn't woken. Starting over drops it; a level-triggered filter
+        // that's added fires at once if the fd is already ready.
+        real_poll_update(&poll->real, fd->real_fd, 0, NULL);
+#endif
         err = poll_real_refresh(poll, fd);
         if (err < 0) {
             err = errno_map();
@@ -778,11 +786,11 @@ static int real_poll_init(struct real_poll *real) {
 
 static int real_poll_update(struct real_poll *real, int fd, int types, void *data) {
     struct kevent e[3] = {
-        {.filter = EVFILT_READ, .flags = types & (POLL_READ | POLL_HUP) ? EV_ADD : EV_DELETE},
+        {.filter = EVFILT_READ, .flags = types & (POLL_READ | POLL_HUP | POLL_RDHUP) ? EV_ADD : EV_DELETE},
         {.filter = EVFILT_WRITE, .flags = types & POLL_WRITE ? EV_ADD : EV_DELETE},
         {.filter = EVFILT_EXCEPT, .flags = types & POLL_ERR ? EV_ADD : EV_DELETE},
     };
-    if (!(types & POLL_READ) && types & POLL_HUP) {
+    if (!(types & (POLL_READ | POLL_RDHUP)) && types & POLL_HUP) {
         // Set the low water mark really high so we'll only get woken up on a hangup
         e[0].fflags = NOTE_LOWAT;
         e[0].data = INT_MAX;
@@ -799,6 +807,14 @@ static int real_poll_update(struct real_poll *real, int fd, int types, void *dat
         if (poll_guard_hupedge)
             e[0].flags |= EV_CLEAR;
     }
+    // xnu's EVFILT_EXCEPT on a socket stays set while there's data or an
+    // end-of-file waiting, which a guest that only asked about errors and
+    // hangups doesn't count, so its wait woke over and over with nothing to
+    // do (POLL-SPIN, a busy network connection in Bun). Errors still wake
+    // EVFILT_READ, and the guest-side check before every wait catches what's
+    // already there, so waking once is enough.
+    if (poll_guard_hupedge)
+        e[2].flags |= EV_CLEAR;
     for (int i = 0; i < 3; i++) {
         e[i].ident = fd;
         e[i].udata = data;

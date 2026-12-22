@@ -235,7 +235,7 @@ static int link_tmpfile(struct fd *fd, struct fd *dst_at, const char *dst_raw) {
     unlock(&fd->lock);
     if (err >= 0)
         inotify_name_event(mount, dst, IN_CREATE_, 0);
-    path_cache_invalidate();
+    // an O_TMPFILE file is a plain file, so no path means anything else now
     mount_release(mount);
     return err;
 }
@@ -455,6 +455,21 @@ int generic_link_fd(struct fd *fd, struct fd *dst_at, const char *dst_raw) {
     return generic_linkat(AT_PWD, path, dst_at, dst_raw, false);
 }
 
+// Whether removing or replacing what's at this name can change what some
+// path resolves to: only folders and symbolic links can (and not knowing
+// counts as yes). Removing, renaming or replacing plain files can't, so the
+// path cache can stay; emptying it on every change made the cache useless
+// while git or npm wrote files, and every lookup walked all its folders again.
+static bool name_affects_paths(struct mount *mount, const char *path) {
+    struct statbuf stat;
+    if (mount->fs->stat == NULL)
+        return true;
+    int err = mount->fs->stat(mount, path, &stat);
+    if (err == _ENOENT)
+        return false;
+    return err < 0 || S_ISDIR(stat.mode) || S_ISLNK(stat.mode);
+}
+
 int generic_linkat(struct fd *src_at, const char *src_raw, struct fd *dst_at, const char *dst_raw, bool follow) {
     if (follow) {
         struct fd *fd = proc_fd_open(src_at, src_raw);
@@ -478,6 +493,9 @@ int generic_linkat(struct fd *src_at, const char *src_raw, struct fd *dst_at, co
         mount_release(mount);
         return err;
     }
+    // A new name for a plain file resolves to itself; only a new name for a
+    // symbolic link changes what a path means
+    bool affects_paths = mount != dst_mount || name_affects_paths(mount, src);
     if (mount != dst_mount)
         err = _EXDEV;
     else if (mount->fs->link == NULL)
@@ -488,7 +506,8 @@ int generic_linkat(struct fd *src_at, const char *src_raw, struct fd *dst_at, co
         inotify_path_event(mount, src, IN_ATTRIB_);
         inotify_name_event(mount, dst, IN_CREATE_, 0);
     }
-    path_cache_invalidate();
+    if (affects_paths)
+        path_cache_invalidate();
     mount_release(mount);
     mount_release(dst_mount);
     return err;
@@ -509,13 +528,15 @@ int generic_unlinkat(struct fd *at, const char *path_raw) {
     err = _EPERM;
     struct statbuf old_stat;
     bool watched = inotify_before_change(mount, path, &old_stat);
+    bool affects_paths = watched ? S_ISDIR(old_stat.mode) || S_ISLNK(old_stat.mode) : name_affects_paths(mount, path);
     if (mount->fs->unlink)
         err = mount->fs->unlink(mount, path);
     if (err >= 0 && watched) {
         inotify_unlinked(mount, &old_stat);
         inotify_name_event(mount, path, IN_DELETE_, 0);
     }
-    path_cache_invalidate();
+    if (affects_paths)
+        path_cache_invalidate();
     mount_release(mount);
     return err;
 }
@@ -546,6 +567,7 @@ int generic_renameat(struct fd *src_at, const char *src_raw, struct fd *dst_at, 
     struct statbuf src_stat, dst_stat;
     bool watched = mount == dst_mount && inotify_before_change(mount, src, &src_stat);
     bool replaced = watched && inotify_before_change(mount, dst, &dst_stat);
+    bool affects_paths = mount != dst_mount || name_affects_paths(mount, src) || name_affects_paths(mount, dst);
     if (mount != dst_mount)
         err = _EXDEV;
     else if (mount->fs->rename == NULL)
@@ -554,7 +576,8 @@ int generic_renameat(struct fd *src_at, const char *src_raw, struct fd *dst_at, 
         err = mount->fs->rename(mount, src, dst, flags);
     if (err >= 0 && watched)
         inotify_renamed(mount, src, dst, &src_stat, replaced ? &dst_stat : NULL, flags & RENAME_EXCHANGE_);
-    path_cache_invalidate();
+    if (affects_paths)
+        path_cache_invalidate();
     mount_release(mount);
     mount_release(dst_mount);
     return err;
@@ -596,7 +619,7 @@ int generic_mknodat(struct fd *at, const char *path_raw, mode_t_ mode, dev_t_ de
         err = mount->fs->mknod(mount, path, mode, dev);
     if (err >= 0)
         inotify_name_event(mount, path, IN_CREATE_, 0);
-    path_cache_invalidate();
+    // not a folder or a link (refused above), so no path means anything else now
     mount_release(mount);
     return err;
 }

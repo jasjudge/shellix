@@ -401,20 +401,50 @@ static struct proc_children proc_sys_children = PROC_CHILDREN({
 // Forward declaration for /proc/net
 extern struct proc_children proc_net_children;
 
+// No disks, no swap: the headers tools expect, with nothing under them
+static int proc_show_swaps(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+    proc_printf(buf, "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n");
+    return 0;
+}
+static int proc_show_partitions(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+    proc_printf(buf, "major minor  #blocks  name\n\n");
+    return 0;
+}
+static int proc_show_diskstats(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+    (void) buf;
+    return 0;
+}
+// What vmstat and free read. Page counters Shellix doesn't keep are 0.
+static int proc_show_vmstat(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+    struct mem_usage usage = get_mem_usage();
+    uint64_t limit, available = usage.free + usage.inactive;
+    if (shellix_get_memory_status(&limit, &available))
+        usage.free = available;
+    proc_printf(buf, "nr_free_pages %"PRIu64"\n", usage.free / 4096);
+    proc_printf(buf, "nr_inactive_anon 0\nnr_active_anon 0\nnr_inactive_file 0\nnr_active_file 0\n");
+    proc_printf(buf, "nr_dirty 0\nnr_writeback 0\n");
+    proc_printf(buf, "pgpgin 0\npgpgout 0\npswpin 0\npswpout 0\npgfault 0\npgmajfault 0\n");
+    return 0;
+}
+
 // in alphabetical order
 struct proc_dir_entry proc_root_entries[] = {
     {"cpuinfo", .show = proc_show_cpuinfo},
+    {"diskstats", .show = proc_show_diskstats},
     {"filesystems", .show = proc_show_filesystems},
     {"ish", S_IFDIR, .children = &proc_shellix_children},
     {"loadavg", .show = proc_show_loadavg},
     {"meminfo", .show = proc_show_meminfo},
     {"mounts", .show = proc_show_mounts},
     {"net", S_IFDIR, .children = &proc_net_children},
+    {"partitions", .show = proc_show_partitions},
     {"self", S_IFLNK, .readlink = proc_readlink_self},
     {"stat", .show = proc_show_stat},
+    {"swaps", .show = proc_show_swaps},
     {"sys", S_IFDIR, .children = &proc_sys_children},
     {"uptime", .show = proc_show_uptime},
     {"version", .show = proc_show_version},
+    {"vmstat", .show = proc_show_vmstat},
 };
 #define PROC_ROOT_LEN sizeof(proc_root_entries)/sizeof(proc_root_entries[0])
 

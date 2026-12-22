@@ -235,7 +235,14 @@ static int fakefs_rename(struct mount *mount, const char *src, const char *dst, 
         path_rename(fs, temp, src);
         replaced_ino = 0; // it's still there, under the other name
     } else {
-        path_rename(fs, src, dst);
+        // Most renames are of files (git, editors, package managers write a
+        // temporary file and rename it), and only folders have names under
+        // them that have to move too
+        struct stat src_stat;
+        if (fstatat(mount->root_fd, fix_path(src), &src_stat, AT_SYMLINK_NOFOLLOW) == 0 && !S_ISDIR(src_stat.st_mode))
+            path_rename_one(fs, src, dst);
+        else
+            path_rename(fs, src, dst);
     }
     if (replaced_ino != 0)
         inode_note_orphan(fs, replaced_ino);

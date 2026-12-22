@@ -76,6 +76,10 @@ static int epoll_ctl_held(struct fd *epoll, int_t op, struct fd *fd, fd_t f, add
     if (user_get(event_addr, event))
         return _EFAULT;
     STRACE(" {events: %#x, data: %#x}", event.events, event.data);
+    // Linux always reports errors and hangups, even with no events asked for.
+    // Without these the host wasn't told to watch the fd at all, and a reset
+    // connection was only seen by the once-a-second recheck.
+    event.events |= POLL_ERR | POLL_HUP;
 
     if (op == EPOLL_CTL_ADD_) {
         if (poll_has_fd(epoll->epollfd.poll, fd, f))

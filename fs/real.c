@@ -14,10 +14,14 @@
 #include <sys/file.h>
 #include <sys/statvfs.h>
 #include <poll.h>
+#if defined(__APPLE__)
+#include <sys/event.h>
+#endif
 
 #include "debug.h"
 #include "misc.h"
 #include "kernel/errno.h"
+#include "fs/poll.h"
 #include "kernel/calls.h"
 #include "kernel/fs.h"
 #include "kernel/inotify.h"
@@ -345,6 +349,54 @@ off_t realfs_lseek(struct fd *fd, off_t offset, int whence) {
     return res;
 }
 
+#if defined(__APPLE__)
+// Darwin's poll says POLLHUP as soon as a socket can't receive any more, and
+// doesn't say why. Linux says POLLRDHUP (and POLLIN, reading gives the end)
+// when the other end only stopped sending, POLLHUP when neither way works
+// any more, and POLLERR when there's an error such as a reset. kqueue tells
+// those apart without using up the error, which getsockopt(SO_ERROR) would.
+static int socket_hangup_events(int real_fd, int revents) {
+    int kq = kqueue();
+    if (kq < 0)
+        return revents;
+    struct kevent changes[2], got[2];
+    EV_SET(&changes[0], real_fd, EVFILT_READ, EV_ADD, 0, 0, NULL);
+    EV_SET(&changes[1], real_fd, EVFILT_WRITE, EV_ADD, 0, 0, NULL);
+    struct timespec zero = {0, 0};
+    int n = kevent(kq, changes, 2, got, 2, &zero);
+    close(kq);
+    if (n <= 0)
+        return revents | POLLOUT;
+    bool read_ended = false, write_ended = false, writable = false, error = false;
+    for (int i = 0; i < n; i++) {
+        if (got[i].flags & EV_ERROR)
+            continue;
+        if (got[i].filter == EVFILT_WRITE)
+            writable = true;
+        if (got[i].flags & EV_EOF) {
+            if (got[i].filter == EVFILT_READ)
+                read_ended = true;
+            else
+                write_ended = true;
+            if (got[i].fflags != 0)
+                error = true;
+        }
+    }
+    if (!read_ended && !write_ended)
+        return revents | POLLOUT; // as before: never connected, for example
+    revents &= ~(POLLHUP | POLLOUT);
+    if (read_ended)
+        revents |= POLLIN | POLL_RDHUP;
+    if (read_ended && write_ended)
+        revents |= POLLHUP;
+    if (writable)
+        revents |= POLLOUT; // also when writing fails at once: it doesn't block
+    if (error)
+        revents |= POLLERR;
+    return revents;
+}
+#endif
+
 int realfs_poll(struct fd *fd) {
     // Like Linux, regular files and directories are always ready to read and
     // write. Darwin's poll says a directory is never ready.
@@ -364,8 +416,12 @@ int realfs_poll(struct fd *fd) {
     // this is the "WTF is apple smoking" section
 
     // https://github.com/apple/darwin-xnu/blob/a449c6a3b8014d9406c2ddbdc81795da24aa7443/bsd/kern/sys_generic.c#L1856
-    if (p.revents & POLLHUP)
-        p.revents |= POLLOUT;
+    if (p.revents & POLLHUP) {
+        if (is_adhoc_fd(fd) && S_ISSOCK(fd->stat.mode))
+            p.revents = socket_hangup_events(fd->real_fd, p.revents);
+        else
+            p.revents |= POLLOUT;
+    }
     // apparently you can sometimes get POLLPRI on a pipe??? please ignore how much of a mess this condition is
     if (is_adhoc_fd(fd) && S_ISFIFO(fd->stat.mode))
         p.revents &= ~POLLPRI;

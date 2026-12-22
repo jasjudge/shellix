@@ -2,6 +2,8 @@
 #include <notify.h> // before the project's headers, whose macros it trips over
 #endif
 #include <string.h>
+#include <pthread.h>
+#include <time.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include "kernel/errno.h"
@@ -316,6 +318,7 @@ void db_begin_write(struct fakefs_db *fs) {
     db_exec_reset(fs, fs->stmt.begin_immediate);
     fs->writing = true;
 }
+static void checkpointer_note_write(struct fakefs_db *fs);
 static void db_end(struct fakefs_db *fs, sqlite3_stmt *end) {
     bool wrote = fs->writing;
     fs->writing = false;
@@ -331,6 +334,8 @@ static void db_end(struct fakefs_db *fs, sqlite3_stmt *end) {
     if (wrote && fake_db_announce_changes)
         notify_post(FAKE_DB_CHANGED);
 #endif
+    if (wrote && end == fs->stmt.commit)
+        checkpointer_note_write(fs);
     sqlite3_mutex_leave(fs->lock);
 }
 void db_commit(struct fakefs_db *fs) {
@@ -504,6 +509,14 @@ void path_rename(struct fakefs_db *fs, const char *src, const char *dst) {
     }
 }
 
+void path_rename_one(struct fakefs_db *fs, const char *src, const char *dst) {
+    bind_path(fs->stmt.path_rename_one, 1, dst);
+    bind_path(fs->stmt.path_rename_one, 2, src);
+    db_exec_reset(fs, fs->stmt.path_rename_one);
+    cache_forget_path(fs, src);
+    cache_forget_path(fs, dst);
+}
+
 #if DEBUG_sql
 static int trace_callback(unsigned UNUSED(why), void *UNUSED(fuck), void *stmt, void *_sql) {
     char *sql = _sql;
@@ -526,11 +539,108 @@ static void sqlite_func_change_prefix(sqlite3_context *context, int argc, sqlite
     sqlite3_result_blob(context, out_blob, out_size, sqlite3_free);
 }
 
+// SQLite copies its journal (the WAL) into the database every 1000 pages, in
+// whichever commit crosses that line, and waits for the disk there. That was
+// about a tenth of the time of `git add` or `npm install`, in the program
+// that happened to write. A thread with its own connection does it once a
+// second instead, without blocking anyone (PASSIVE), and the commit only does
+// it itself as a safety net if the journal grows very large.
+struct fake_checkpointer {
+    pthread_t thread;
+    pthread_mutex_t lock;
+    pthread_cond_t wake;
+    bool stop;
+    bool dirty; // something was committed since the last copy
+    char *db_path;
+};
+
+static void checkpointer_note_write(struct fakefs_db *fs) {
+    struct fake_checkpointer *cp = fs->checkpointer;
+    if (cp == NULL)
+        return;
+    pthread_mutex_lock(&cp->lock);
+    if (!cp->dirty) {
+        cp->dirty = true;
+        pthread_cond_signal(&cp->wake);
+    }
+    pthread_mutex_unlock(&cp->lock);
+}
+
+static void *checkpointer_thread(void *arg) {
+    struct fake_checkpointer *cp = arg;
+    pthread_setname_np("fakefs checkpoint");
+    sqlite3 *db = NULL;
+    if (sqlite3_open_v2(cp->db_path, &db, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK) {
+        sqlite3_close(db);
+        db = NULL;
+    }
+    pthread_mutex_lock(&cp->lock);
+    while (!cp->stop) {
+        // nothing to do until something is written, so an idle Shellix
+        // doesn't wake up for this
+        while (!cp->dirty && !cp->stop)
+            pthread_cond_wait(&cp->wake, &cp->lock);
+        // then let writes pile up for a second and copy them in one go
+        struct timespec until;
+        clock_gettime(CLOCK_REALTIME, &until);
+        until.tv_sec += 1;
+        while (!cp->stop && pthread_cond_timedwait(&cp->wake, &cp->lock, &until) == 0)
+            ;
+        if (cp->stop || db == NULL)
+            continue;
+        cp->dirty = false;
+        pthread_mutex_unlock(&cp->lock);
+        int log_frames = 0, done_frames = 0;
+        sqlite3_wal_checkpoint_v2(db, NULL, SQLITE_CHECKPOINT_PASSIVE, &log_frames, &done_frames);
+        pthread_mutex_lock(&cp->lock);
+    }
+    pthread_mutex_unlock(&cp->lock);
+    if (db != NULL)
+        sqlite3_close(db);
+    return NULL;
+}
+
+static void checkpointer_start(struct fakefs_db *fs, const char *db_path) {
+    fs->checkpointer = NULL;
+    struct fake_checkpointer *cp = calloc(1, sizeof(*cp));
+    if (cp == NULL || (cp->db_path = strdup(db_path)) == NULL) {
+        free(cp);
+        return;
+    }
+    pthread_mutex_init(&cp->lock, NULL);
+    pthread_cond_init(&cp->wake, NULL);
+    if (pthread_create(&cp->thread, NULL, checkpointer_thread, cp) != 0) {
+        free(cp->db_path);
+        free(cp);
+        return;
+    }
+    fs->checkpointer = cp;
+    // the safety net: 8000 pages is about 32 MB of journal
+    db_exec_oneshot(fs, "pragma wal_autocheckpoint=8000");
+}
+
+static void checkpointer_stop(struct fakefs_db *fs) {
+    struct fake_checkpointer *cp = fs->checkpointer;
+    if (cp == NULL)
+        return;
+    pthread_mutex_lock(&cp->lock);
+    cp->stop = true;
+    pthread_cond_signal(&cp->wake);
+    pthread_mutex_unlock(&cp->lock);
+    pthread_join(cp->thread, NULL);
+    pthread_mutex_destroy(&cp->lock);
+    pthread_cond_destroy(&cp->wake);
+    free(cp->db_path);
+    free(cp);
+    fs->checkpointer = NULL;
+}
+
 extern int fakefs_rebuild(struct fakefs_db *fs, int root_fd);
 extern int fakefs_migrate(struct fakefs_db *fs, int root_fd);
 
 int fake_db_init(struct fakefs_db *fs, const char *db_path, int root_fd) {
     fs->cache = NULL;
+    fs->checkpointer = NULL;
     fs->change_token = -1;
     fs->read_pending = fs->writing = false;
     int err = sqlite3_open_v2(db_path, &fs->db, SQLITE_OPEN_READWRITE, NULL);
@@ -645,6 +755,7 @@ int fake_db_init(struct fakefs_db *fs, const char *db_path, int root_fd) {
     PREPARE_OR_FAIL(path_unlink, "delete from paths where path = ?");
     PREPARE_OR_FAIL(path_rename, "update or replace paths set path = change_prefix(path, ?, ?) "
             "where (path >= ? and path < ?) or path = ?");
+    PREPARE_OR_FAIL(path_rename_one, "update or replace paths set path = ? where path = ?");
     PREPARE_OR_FAIL(path_has_children, "select 1 from paths where path >= ? and path < ? and length(path) <= ? limit 1");
     PREPARE_OR_FAIL(path_from_inode, "select path from paths where inode = ?");
     PREPARE_OR_FAIL(try_cleanup_inode, "delete from stats where inode = ? and not exists (select 1 from paths where inode = stats.inode)");
@@ -652,6 +763,9 @@ int fake_db_init(struct fakefs_db *fs, const char *db_path, int root_fd) {
     PREPARE_OR_FAIL(orphan_clear, "delete from orphans where inode = ?");
 #undef PREPARE_OR_FAIL
     cache_init(fs);
+    // The Files extension runs briefly; it leaves this to SQLite
+    if (!fake_db_announce_changes)
+        checkpointer_start(fs, db_path);
     return 0;
 
 init_fail:
@@ -667,6 +781,7 @@ init_fail:
 }
 
 int fake_db_deinit(struct fakefs_db *fs) {
+    checkpointer_stop(fs);
     cache_deinit(fs);
     if (fs->db) {
         sqlite3_finalize(fs->stmt.begin_deferred);
@@ -682,6 +797,7 @@ int fake_db_deinit(struct fakefs_db *fs) {
         sqlite3_finalize(fs->stmt.path_link);
         sqlite3_finalize(fs->stmt.path_unlink);
         sqlite3_finalize(fs->stmt.path_rename);
+        sqlite3_finalize(fs->stmt.path_rename_one);
         sqlite3_finalize(fs->stmt.path_has_children);
         sqlite3_finalize(fs->stmt.path_from_inode);
         sqlite3_finalize(fs->stmt.try_cleanup_inode);

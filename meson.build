@@ -164,6 +164,7 @@ src = [
     'fs/proc/shellix.c',
     'fs/proc/net.c',
     'fs/proc/root.c',
+    'fs/proc/sys.c',
     'fs/proc/pid.c',
 
     'fs/dyndev.c',

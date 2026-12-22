@@ -39,6 +39,8 @@
 #include <sys/un.h>
 #include <stddef.h>
 #include <netinet/tcp.h>
+#include <sys/epoll.h>
+#include <arpa/inet.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -1907,6 +1909,139 @@ static void test_misc_851(void) {
     close(sock);
 }
 
+static int read_word(const char *path, char *out, size_t size) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return -1;
+    ssize_t n = read(fd, out, size - 1);
+    close(fd);
+    if (n < 0)
+        return -1;
+    out[n] = '\0';
+    return 0;
+}
+
+// Renaming or removing plain files keeps the path cache; links and folders
+// must still be seen at once
+static void test_path_cache_852(void) {
+    char buf[32];
+    system("rm -rf /tmp/pc852 && mkdir -p /tmp/pc852/a /tmp/pc852/b");
+    int fd = open("/tmp/pc852/a/f", O_CREAT | O_WRONLY, 0644); write(fd, "A", 1); close(fd);
+    fd = open("/tmp/pc852/b/f", O_CREAT | O_WRONLY, 0644); write(fd, "B", 1); close(fd);
+    symlink("a", "/tmp/pc852/l");
+    read_word("/tmp/pc852/l/f", buf, sizeof(buf));
+    // a link renamed over another link
+    symlink("b", "/tmp/pc852/l2");
+    rename("/tmp/pc852/l2", "/tmp/pc852/l");
+    check(read_word("/tmp/pc852/l/f", buf, sizeof(buf)) == 0 && buf[0] == 'B', "renamed link is followed at once");
+    // a plain file renamed over a link
+    fd = open("/tmp/pc852/plain", O_CREAT | O_WRONLY, 0644); close(fd);
+    rename("/tmp/pc852/plain", "/tmp/pc852/l");
+    errno = 0;
+    check(open("/tmp/pc852/l/f", O_RDONLY) < 0 && errno == ENOTDIR, "file over a link: path stops working");
+    // a link removed
+    symlink("a", "/tmp/pc852/m");
+    read_word("/tmp/pc852/m/f", buf, sizeof(buf));
+    unlink("/tmp/pc852/m");
+    errno = 0;
+    check(open("/tmp/pc852/m/f", O_RDONLY) < 0 && errno == ENOENT, "removed link: path stops working");
+    // a folder renamed
+    read_word("/tmp/pc852/a/f", buf, sizeof(buf));
+    rename("/tmp/pc852/a", "/tmp/pc852/c");
+    check(open("/tmp/pc852/a/f", O_RDONLY) < 0 && read_word("/tmp/pc852/c/f", buf, sizeof(buf)) == 0 && buf[0] == 'A', "renamed folder");
+    // a hard link to a link
+    symlink("c", "/tmp/pc852/n");
+    link("/tmp/pc852/n", "/tmp/pc852/n2");
+    check(read_word("/tmp/pc852/n2/f", buf, sizeof(buf)) == 0 && buf[0] == 'A', "hard link to a link");
+    // plain files: rename, replace, remove
+    fd = open("/tmp/pc852/c/g", O_CREAT | O_WRONLY, 0644); write(fd, "G", 1); close(fd);
+    rename("/tmp/pc852/c/g", "/tmp/pc852/c/f");
+    check(read_word("/tmp/pc852/c/f", buf, sizeof(buf)) == 0 && buf[0] == 'G' && access("/tmp/pc852/c/g", F_OK) < 0, "file renamed over a file");
+    unlink("/tmp/pc852/c/f");
+    check(access("/tmp/pc852/c/f", F_OK) < 0 && access("/tmp/pc852/n/f", F_OK) < 0, "removed file");
+    system("rm -rf /tmp/pc852");
+}
+
+// A reset is an error and a hangup, epoll sees it with no events asked for,
+// and a connection the other end only stopped sending on isn't a hangup
+static void test_hangups_852(void) {
+    for (int mode = 0; mode < 4; mode++) {
+        int l = socket(AF_INET, SOCK_STREAM, 0);
+        struct sockaddr_in a = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+        socklen_t al = sizeof(a);
+        bind(l, (void *) &a, al); listen(l, 1); getsockname(l, (void *) &a, &al);
+        int c = socket(AF_INET, SOCK_STREAM, 0);
+        connect(c, (void *) &a, al);
+        int s = accept(l, 0, 0);
+        if (mode >= 2) {
+            shutdown(s, SHUT_WR);
+        } else {
+            struct linger lg = {1, 0};
+            setsockopt(s, SOL_SOCKET, SO_LINGER, &lg, sizeof(lg));
+            close(s);
+            s = -1;
+        }
+        unsigned events = 0;
+        int r;
+        if (mode == 1) {
+            int ep = epoll_create1(0);
+            struct epoll_event e = {.events = 0}, got = {0};
+            epoll_ctl(ep, EPOLL_CTL_ADD, c, &e);
+            struct timespec t0, t1;
+            clock_gettime(CLOCK_MONOTONIC, &t0);
+            r = epoll_wait(ep, &got, 1, 3000);
+            clock_gettime(CLOCK_MONOTONIC, &t1);
+            events = got.events;
+            double took = (t1.tv_sec - t0.tv_sec) + (t1.tv_nsec - t0.tv_nsec) / 1e9;
+            check(r == 1 && (events & (EPOLLERR | EPOLLHUP)) == (EPOLLERR | EPOLLHUP) && took < 0.5, "epoll with no events sees a reset at once");
+            close(ep);
+        } else {
+            struct pollfd p = {c, mode == 0 ? 0 : POLLIN | POLLRDHUP, 0};
+            r = poll(&p, 1, 2000);
+            events = p.revents;
+            if (mode == 0)
+                check(r == 1 && (events & (POLLERR | POLLHUP)) == (POLLERR | POLLHUP), "reset: POLLERR and POLLHUP");
+            else if (mode == 2)
+                check(r == 1 && (events & (POLLIN | POLLRDHUP)) == (POLLIN | POLLRDHUP) && !(events & (POLLHUP | POLLERR)), "other end stops sending: POLLRDHUP, no POLLHUP");
+        }
+        if (mode == 3) {
+            // and once this end stops too, it's a hangup
+            shutdown(c, SHUT_WR);
+            usleep(50000);
+            struct pollfd p = {c, POLLIN, 0};
+            check(poll(&p, 1, 2000) == 1 && (p.revents & POLLHUP), "both ends stopped: POLLHUP");
+        }
+        if (s >= 0)
+            close(s);
+        close(c);
+        close(l);
+    }
+}
+
+static void test_sysfs_852(void) {
+    section("/sys and more /proc files");
+    char b[64] = "";
+    FILE *f = fopen("/sys/devices/system/cpu/online", "r");
+    check(f != NULL && fgets(b, sizeof(b), f) != NULL && b[0] == '0', "/sys/devices/system/cpu/online");
+    if (f)
+        fclose(f);
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    char want[32];
+    snprintf(want, sizeof(want), n > 1 ? "0-%ld\n" : "0\n", n - 1);
+    check(strcmp(b, want) == 0, "it matches the number of processors");
+    f = fopen("/proc/self/oom_score", "r");
+    int score = -1;
+    check(f != NULL && fscanf(f, "%d", &score) == 1 && score >= 0 && score <= 2000, "/proc/self/oom_score");
+    if (f)
+        fclose(f);
+    check(access("/proc/swaps", R_OK) == 0 && access("/proc/vmstat", R_OK) == 0, "/proc/swaps and /proc/vmstat");
+    int wfd = open("/sys/devices/system/cpu/online", O_WRONLY);
+    // root may open it (as on Linux), but not change it
+    check(wfd < 0 || write(wfd, "0\n", 2) < 0, "/sys can't be changed");
+    if (wfd >= 0)
+        close(wfd);
+}
+
 int main(int argc, char **argv) {
     // Optional extra path to check stat/fstat on, e.g. a fakefs mount point.
     const char *extra_path = argc > 1 ? argv[1] : NULL;
@@ -1977,6 +2112,9 @@ int main(int argc, char **argv) {
     test_sigchld_info_851();
     test_abstract_names_851();
     test_misc_851();
+    test_sysfs_852();
+    test_path_cache_852();
+    test_hangups_852();
 
     printf("\n================ RESULT ================\n");
     printf("  PASS: %d    FAIL: %d\n", pass, fail);
