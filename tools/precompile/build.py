@@ -18,7 +18,7 @@ archive, output, gpl3, compiler = sys.argv[1], os.path.abspath(sys.argv[2]), sys
 # a way that makes it GPLv3. The libraries that come with GCC aren't here because they have
 # an exception.
 GPL3 = [
-    'bash', 'coreutils', 'find', 'gawk', 'make', 'nano', 'rsync',
+    'bash', 'coreutils', 'gawk', 'make', 'nano', 'rsync',
     'as', 'cc1', 'collect2', 'gcc', 'ld', 'libbfd_*', 'libopcodes_*',
     'libavcodec_*', 'libavfilter_*', 'libavutil_*', 'libswscale_*', 'libglslang_*',
 ]
