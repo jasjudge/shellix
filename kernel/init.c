@@ -2,6 +2,12 @@
 #include <string.h>
 #include <time.h>
 #include <sys/stat.h>
+#include <sys/resource.h>
+#include <limits.h>
+#if defined(__APPLE__)
+#include <sys/sysctl.h>
+#endif
+#include "kernel/flightlog.h"
 #include "fs/dev.h"
 #include "fs/devices.h"
 #include "fs/fd.h"
@@ -23,7 +29,39 @@ int mount_root(const struct fs_ops *fs, const char *source) {
     return 0;
 }
 
+// Every guest file, pipe and socket that has a host one uses a host file
+// descriptor, and all programs share Shellix's limit. iOS starts apps with a
+// low one, so one program holding ~2400 files made open, pipe and socket fail
+// with EMFILE in every other program. Raise it to what iOS allows.
+static void raise_host_fd_limit(void) {
+    struct rlimit lim;
+    if (getrlimit(RLIMIT_NOFILE, &lim) < 0)
+        return;
+    rlim_t want = OPEN_MAX;
+#if defined(__APPLE__)
+    int per_proc = 0;
+    size_t size = sizeof(per_proc);
+    if (sysctlbyname("kern.maxfilesperproc", &per_proc, &size, NULL, 0) == 0 && per_proc > 0)
+        want = (rlim_t) per_proc;
+#endif
+    if (lim.rlim_max != RLIM_INFINITY && want > lim.rlim_max)
+        want = lim.rlim_max;
+    rlim_t before = lim.rlim_cur;
+    if (want <= before)
+        return;
+    // if iOS refuses the most, take as much as it gives
+    while (want > before) {
+        lim.rlim_cur = want;
+        if (setrlimit(RLIMIT_NOFILE, &lim) == 0)
+            break;
+        want = want * 3 / 4;
+    }
+    getrlimit(RLIMIT_NOFILE, &lim);
+    flightlog("host file limit %llu -> %llu", (unsigned long long) before, (unsigned long long) lim.rlim_cur);
+}
+
 static void establish_signal_handlers(void) {
+    raise_host_fd_limit();
     extern void sigusr1_handler(int sig);
     struct sigaction sigact;
     sigact.sa_handler = sigusr1_handler;
