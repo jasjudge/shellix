@@ -174,6 +174,7 @@ src = [
     'fs/netlink.c',
     'fs/pipe.c',
     'fs/sockrestart.c',
+    'fs/acceptq.c',
     'fs/lock.c',
 
     'fs/dev.c',

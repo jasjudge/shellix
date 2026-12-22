@@ -87,6 +87,8 @@ struct fd {
             uint8_t unix_name_len;
             char unix_name[108];
             struct fd *unix_peer; // locked by peer_lock, for simplicity
+            // a listening TCP socket's accept queue (fs/acceptq.c), or NULL
+            struct acceptq *acceptq;
             // SOCK_SEQPACKET from socketpair() is a datagram socket on the
             // host, where the other end never learns that this one was closed
             // or shut down. These are locked by peer_lock too. See

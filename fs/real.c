@@ -28,6 +28,8 @@
 #include "fs/dev.h"
 #include "fs/devices.h"
 #include "fs/real.h"
+#include "fs/acceptq.h"
+#include "fs/sock.h"
 #define SHELLIX_INTERNAL
 #include "fs/fake.h"
 #include "fs/tty.h"
@@ -397,7 +399,22 @@ static int socket_hangup_events(int real_fd, int revents) {
 }
 #endif
 
+static int realfs_poll_host(struct fd *fd);
+// Socket and file ops check for realfs_poll by name (poll.c registers those
+// fds with the host), so the accept queue is handled here
 int realfs_poll(struct fd *fd) {
+    if (fd->ops == &socket_fdops && fd->socket.acceptq != NULL) {
+        // ready when the queue has a connection; the host socket only says
+        // the accept thread is about to take one
+        int events = realfs_poll_host(fd) & ~POLLIN;
+        if (acceptq_ready(fd))
+            events |= POLLIN;
+        return events;
+    }
+    return realfs_poll_host(fd);
+}
+
+static int realfs_poll_host(struct fd *fd) {
     // Like Linux, regular files and directories are always ready to read and
     // write. Darwin's poll says a directory is never ready.
     if (fd->type == S_IFREG || fd->type == S_IFDIR)

@@ -16,6 +16,7 @@
 // i.e. compiled out unless DEBUG_verbose is set.
 #define DEFAULT_CHANNEL verbose
 #include "fs/sock.h"
+#include "fs/acceptq.h"
 #include "fs/netlink.h"
 #include "debug.h"
 
@@ -830,6 +831,7 @@ int_t sys_listen(fd_t sock_fd, int_t backlog) {
     int err = listen(sock->real_fd, real_backlog);
     if (err < 0)
         return errno_map();
+    acceptq_listen(sock, backlog);
     sock->socket.listening = true;
     sockrestart_begin_listen(sock);
     return err;
@@ -848,6 +850,20 @@ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
 
     char sockaddr[sockaddr_len];
     int client;
+    if (sock->socket.acceptq != NULL) {
+        int host_flags = fcntl(sock->real_fd, F_GETFL, 0);
+        bool nonblock = sock->flags & O_NONBLOCK_ || (host_flags >= 0 && host_flags & O_NONBLOCK);
+        struct sockaddr_storage addr;
+        socklen_t addr_len = sizeof(addr);
+        client = acceptq_take(sock, nonblock, &addr, &addr_len);
+        if (client < 0)
+            return client;
+        if (sockaddr_addr != 0) {
+            memcpy(sockaddr, &addr, addr_len < sockaddr_len ? addr_len : sockaddr_len);
+            sockaddr_len = addr_len < sockaddr_len ? addr_len : sockaddr_len;
+        }
+        goto accepted;
+    }
     do {
         sockrestart_begin_listen_wait(sock);
         errno = 0;
@@ -858,6 +874,7 @@ int_t sys_accept(fd_t sock_fd, addr_t sockaddr_addr, addr_t sockaddr_len_addr) {
     } while (sockrestart_should_restart_listen_wait() && errno == EINTR);
     if (client < 0)
         return errno_map();
+accepted:
 
     if (sockaddr_addr != 0) {
         // [T-shellix-host-fd-double-close] Neither failure may leak the accepted
@@ -2302,6 +2319,7 @@ static int sock_close(struct fd *fd) {
         fd->socket.netlink_peer_fd = -1;
     }
     sockrestart_end_listen(fd);
+    acceptq_close(fd);
     // FIXME next 3 lines should go in a function like release_unix_names
     inode_release_if_exist(fd->socket.unix_name_inode);
     if (fd->socket.unix_name_abstract != NULL)
