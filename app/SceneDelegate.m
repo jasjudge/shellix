@@ -79,6 +79,10 @@ static NSString *const TerminalUUID = @"TerminalUUID";
     flightlog("window %s: let go by iOS (it can still come back), %d windows left", scene_name(scene.session), connected_scenes());
 }
 
+- (void)sceneWillEnterForeground:(UIScene *)scene {
+    flightlog("window %s: back on screen", scene_name(scene.session));
+}
+
 - (void)sceneDidEnterBackground:(UIScene *)scene {
     flightlog("window %s: in the background", scene_name(scene.session));
 }
