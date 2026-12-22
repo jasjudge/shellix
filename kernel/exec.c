@@ -254,7 +254,7 @@ static int elf_exec(struct fd *fd, const char *file, struct exec_args argv, stru
     bool load_addr_set = false;
     addr_t bias = 0; // offset for loading shared libraries as executables
 
-    // map dat shit!
+    // map the program's segments
     for (unsigned i = 0; i < header.phent_count; i++) {
         if (ph[i].type != PT_LOAD)
             continue;
@@ -268,7 +268,7 @@ static int elf_exec(struct fd *fd, const char *file, struct exec_args argv, stru
         }
 
         if ((err = load_entry(ph[i], bias, fd)) < 0)
-            goto beyond_hope;
+            goto out_past_no_return;
 
         // load_addr is used to get a value for AX_PHDR et al
         if (!load_addr_set) {
@@ -288,13 +288,13 @@ static int elf_exec(struct fd *fd, const char *file, struct exec_args argv, stru
     current->mm->exe_entry = entry;
 
     if (interp_name) {
-        // map dat shit! interpreter edition
+        // map the interpreter's segments
         interp_base = find_hole_for_elf(&interp_header, interp_ph);
         for (int i = interp_header.phent_count - 1; i >= 0; i--) {
             if (interp_ph[i].type != PT_LOAD)
                 continue;
             if ((err = load_entry(interp_ph[i], interp_base, interp_fd)) < 0)
-                goto beyond_hope;
+                goto out_past_no_return;
         }
         entry = interp_base + interp_header.entry_point;
     }
@@ -303,33 +303,33 @@ static int elf_exec(struct fd *fd, const char *file, struct exec_args argv, stru
     // map vdso
     err = _ENOMEM;
     pages_t vdso_pages = sizeof(vdso_data) >> PAGE_BITS;
-    // FIXME disgusting hack: musl's dynamic linker has a one-page hole, and
-    // I'd rather not put the vdso in that hole. so find a two-page hole and
-    // add one.
+    // FIXME workaround: musl's dynamic linker has a one-page hole, and the
+    // vdso shouldn't go in it, so find a two-page hole and use the page
+    // after the first.
     page_t vdso_page = pt_find_hole(current->mem, vdso_pages + 1);
     if (vdso_page == BAD_PAGE)
-        goto beyond_hope;
+        goto out_past_no_return;
     vdso_page += 1;
     if ((err = pt_map(current->mem, vdso_page, vdso_pages, (void *) vdso_data, 0, P_READ | P_EXEC)) < 0)
-        goto beyond_hope;
+        goto out_past_no_return;
     mem_pt(current->mem, vdso_page)->data->name = "[vdso]";
     current->mm->vdso = vdso_page << PAGE_BITS;
 
     // empty "vvar" pages next to the vdso, like Linux
     page_t vvar_page = pt_find_hole(current->mem, VVAR_PAGES);
     if (vvar_page == BAD_PAGE)
-        goto beyond_hope;
+        goto out_past_no_return;
     if ((err = pt_map_nothing(current->mem, vvar_page, VVAR_PAGES, P_READ)) < 0)
-        goto beyond_hope;
+        goto out_past_no_return;
     mem_pt(current->mem, vvar_page)->data->name = "[vvar]";
 
     // STACK TIME!
 
     // ARM64: stack near top of 48-bit address space
     if ((err = pt_map_nothing(current->mem, STACK_INIT_PAGE, 1, P_WRITE | P_GROWSDOWN)) < 0)
-        goto beyond_hope;
+        goto out_past_no_return;
     if ((err = pt_map_nothing(current->mem, STACK_TOP_PAGE, 1, P_READ)) < 0)
-        goto beyond_hope;
+        goto out_past_no_return;
     write_wrunlock(&current->mem->lock);
     addr_t sp = STACK_TOP_ADDR;
     // like Linux, leave 8 empty bytes at the very bottom of the stack
@@ -366,7 +366,7 @@ static int elf_exec(struct fd *fd, const char *file, struct exec_args argv, stru
     if (user_put(sp, random))
         goto out_free_interp;
 
-    // the way linux aligns the stack at this point is kinda funky
+    // this follows how Linux aligns the stack:
     // calculate how much space is needed for argv, envp, and auxv, subtract
     // that from sp, then align, then copy argv/envp/auxv from that down
 
@@ -394,7 +394,7 @@ static int elf_exec(struct fd *fd, const char *file, struct exec_args argv, stru
         {AX_EGID, 0},
         {AX_SECURE, 0},
         {AX_RANDOM, random_addr},
-        {AX_HWCAP2, 0}, // suck that too
+        {AX_HWCAP2, 0}, // no HWCAP2 features
         {AX_EXECFN, file_addr},
         {AX_PLATFORM, platform_addr},
         {0, 0}
@@ -431,7 +431,7 @@ static int elf_exec(struct fd *fd, const char *file, struct exec_args argv, stru
     // copy auxv
     current->mm->auxv_start = p;
     if (user_put(p, aux))
-        goto beyond_hope;
+        goto out_past_no_return;
     p += sizeof(aux);
     current->mm->auxv_end = p;
 
@@ -481,7 +481,8 @@ out_free_ph:
     free(ph);
     return err;
 
-beyond_hope:
+out_past_no_return:
+    // the old program is already gone, so this can't return to it
     // TODO force sigsegv
     write_wrunlock(&current->mem->lock);
     goto out_free_interp;

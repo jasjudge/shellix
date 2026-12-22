@@ -4,6 +4,7 @@ Changes made in this fork by [jasjudge](https://github.com/jasjudge), compared t
 
 ## Unreleased: ARM64
 
+- Clearer wording in the app: deleting a filesystem now asks "Delete <name>?" and says that its files, installed programs and SSH keys will be permanently deleted, like Reset Filesystem does. The advanced debugging settings, the Control-Space option and the extra-keys option have consistent, plainer labels. Comments and names in the source were also reworded.
 - Two programs that each wait (`fcntl` `F_SETLKW`) for a file lock the other holds no longer hang forever: the one whose wait would close the cycle gets `EDEADLK` ("Resource deadlock avoided"), as on Linux. Cycles through up to 10 programs and across different files are found. Open-file (OFD) locks are left out, as on Linux.
 - `mremap` takes `MREMAP_FIXED` (move a mapping to a given address, replacing what is there) and `MREMAP_DONTUNMAP` (move it and leave the old range mapped but empty, used by garbage collectors and userfaultfd-style allocators), as on Linux; both gave `EINVAL`. The pages move rather than being copied, so a file or shared mapping stays shared. As before, only private anonymous memory can grow, and `MREMAP_DONTUNMAP` takes only private anonymous memory, like Linux before 5.13.
 - More of Linux's line editing for programs that read whole lines (`cat`, `read` without readline, `python3 -c "input()"`, password prompts): Ctrl-W erases the last word, Ctrl-V makes the next key a plain character (so it isn't a signal, an erase or a translated Return), and with `stty iutf8` Backspace erases a whole UTF-8 character instead of one of its bytes. Ctrl-W and Ctrl-V went into the line as characters.
@@ -393,6 +394,7 @@ Changes made in this fork by [jasjudge](https://github.com/jasjudge), compared t
 - `asbestos/asbestos.c`
 - `asbestos/asbestos.h`
 - `asbestos/frame.h`
+- `asbestos/gadgets-generic.h`
 - `asbestos/gen.h`
 - `asbestos/helpers.c`
 - `asbestos/offsets.c`
@@ -449,6 +451,7 @@ Changes made in this fork by [jasjudge](https://github.com/jasjudge), compared t
 - `fs/sock.c`
 - `fs/sock.h`
 - `fs/sockrestart.c`
+- `fs/sockrestart.h`
 - `fs/stat.c`
 - `fs/stat.h`
 - `fs/tmp.c`
@@ -499,6 +502,7 @@ Changes made in this fork by [jasjudge](https://github.com/jasjudge), compared t
 - `kernel/task.h`
 - `kernel/time.c`
 - `kernel/time.h`
+- `kernel/tls.c`
 - `kernel/uname.c`
 - `kernel/user.c`
 - `kernel/vdso.c`

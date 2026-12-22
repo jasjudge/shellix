@@ -20,11 +20,11 @@
     .pushsection .data.rel.ro
 #endif
 .endm
-.macro .pushsection_bullshit
+.macro .pushsection_slow_path
 #if __APPLE__
-    .pushsection __TEXT,__text_bullshit,regular,pure_instructions
+    .pushsection __TEXT,__text_slowpath,regular,pure_instructions
 #else
-    .pushsection .text.bullshit
+    .pushsection .text.slow_path
 #endif
 .endm
 

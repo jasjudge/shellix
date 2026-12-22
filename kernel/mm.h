@@ -161,7 +161,7 @@ struct mm {
     addr_t start_brk; // immutable
     addr_t brk;
 
-    // crap for procfs
+    // for /proc/PID/cmdline and /proc/PID/environ
     addr_t argv_start;
     addr_t argv_end;
     addr_t env_start;

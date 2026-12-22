@@ -562,7 +562,7 @@ dword_t sys_getcpu(addr_t cpu_addr, addr_t node_addr) {
 }
 
 int_t sys_sched_setaffinity(pid_t_ UNUSED(pid), dword_t UNUSED(cpusetsize), addr_t UNUSED(cpuset_addr)) {
-    // meh
+    // affinity isn't supported: accept it and ignore it
     return 0;
 }
 

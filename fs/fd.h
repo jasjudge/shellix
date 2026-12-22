@@ -182,7 +182,7 @@ struct fd {
     // transaction per exec for a value it already had.
     struct statbuf open_stat;
     struct statbuf stat; // for adhoc fs
-    struct fd_sockrestart sockrestart; // argh
+    struct fd_sockrestart sockrestart; // see fs/sockrestart.h
 
     // these are used for a variety of things related to the fd
     lock_t lock;

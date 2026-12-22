@@ -30,7 +30,7 @@
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(processExited:) name:ProcessExitedNotification object:nil];
 
     lock(&pids_lock);
-    current = pid_get_task(1); // pray
+    current = pid_get_task(1); // assumes init (pid 1) is still running
     unlock(&pids_lock);
     self.terminal = [Terminal createPseudoTerminal:&self->_tty];
     current = NULL;
@@ -91,7 +91,7 @@
         [self printToTerminal:@"Upgrade failed with exit status %d.\nIf you added repositories, one of them might be offline. Use Reset Repositories in the settings, then try again.\nIf that doesn't help, please send a bug report.\n", code];
     } else {
         lock(&pids_lock);
-        current = pid_get_task(1); // pray
+        current = pid_get_task(1); // assumes init (pid 1) is still running
         unlock(&pids_lock);
         FsUpdateRepositories();
         current = NULL;

@@ -73,8 +73,7 @@ static void deliver_signal_unlocked(struct task *task, int sig, struct siginfo_ 
         pthread_kill(task->thread, SIGUSR1);
 
         // wake up any pthread condition waiters
-        // actual madness, I hope to god it's correct
-        // must release the sighand lock while going insane, to avoid a deadlock
+        // must release the sighand lock while doing this, to avoid a deadlock
         unlock(&task->sighand->lock);
         // Wake up the target thread's condvar wait.
         // We don't acquire waiting_lock (the associated mutex) because:

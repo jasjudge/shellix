@@ -217,7 +217,7 @@ bool fd_on_readonly_mount(struct fd *fd);
 
 // adhoc fs
 struct fd *adhoc_fd_create(const struct fd_ops *ops);
-// this is for the "wtf is apple smoking" section
+// used by the Darwin poll workarounds in fs/real.c
 bool is_adhoc_fd(struct fd *fd);
 
 // filesystems

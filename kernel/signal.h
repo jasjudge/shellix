@@ -145,7 +145,7 @@ struct sigevent_ {
 };
 
 // send a signal
-// you better make sure the task isn't gonna get freed under me (pids_lock or current)
+// the caller must make sure the task can't be freed meanwhile (hold pids_lock, or pass current)
 void send_signal(struct task *task, int sig, struct siginfo_ info);
 // send a signal without regard for whether the signal is blocked or ignored
 void deliver_signal(struct task *task, int sig, struct siginfo_ info);

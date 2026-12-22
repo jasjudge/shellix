@@ -91,7 +91,7 @@ char *previewString = "# cat /proc/shellix/colors\r\n"
 
 - (void)viewDidAppear:(BOOL)animated {
     if (@available(iOS 13, *)) {
-        // Initialize the font picker ASAP, as it takes about a quarter second to initialize (XPC crap) and appears invisible until then.
+        // Initialize the font picker ASAP, as it takes about a quarter second to initialize (it is loaded over XPC) and appears invisible until then.
         // Re-initialize it after navigating away from it, to reset the table view highlight.
         UIFontPickerViewControllerConfiguration *config = [UIFontPickerViewControllerConfiguration new];
         config.filteredTraits = UIFontDescriptorTraitMonoSpace;

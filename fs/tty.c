@@ -757,9 +757,10 @@ static ssize_t tty_ioctl_size(int cmd) {
 
 static int tiocsctty(struct tty *tty, int force) {
     int err = 0;
-    unlock(&tty->lock); //aaaaaaaa
-    // it's safe because literally nothing happens between that unlock and the last lock, and repulsive for the same reason
-    // locking is ***hard**
+    // pids_lock has to be taken before tty->lock, so drop tty->lock and take
+    // both in order. This is safe because nothing is done with the tty in
+    // between.
+    unlock(&tty->lock);
     lock(&pids_lock);
     lock(&tty->lock);
     // do nothing if this is already our controlling tty
@@ -902,7 +903,7 @@ static int tty_ioctl(struct fd *fd, int cmd, void *arg) {
             break;
 
         case TIOCSPGRP_:
-            // see "aaaaaaaa" comment above
+            // lock order: pids_lock, then tty->lock (see tiocsctty)
             unlock(&tty->lock);
             lock(&pids_lock);
             lock(&tty->lock);

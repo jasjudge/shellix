@@ -539,7 +539,7 @@ static int fakefs_mkdir(struct mount *mount, const char *path, mode_t_ mode) {
 }
 
 static ssize_t file_readlink(struct mount *mount, const char *path, char *buf, size_t bufsize) {
-    // broken symlinks can't be included in an iOS app or else Xcode craps out
+    // broken symlinks can't be included in an iOS app: Xcode fails to build it
     int fd = openat(mount->root_fd, fix_path(path), O_RDONLY);
     if (fd < 0)
         return errno_map();
@@ -586,7 +586,7 @@ retry:
             *strrchr(entry_path, '/') = '\0';
         }
     } else if (strcmp(entry->name, ".") != 0) {
-        // god I don't know what to do if this would overflow
+        // FIXME: this doesn't handle overflow
         strcat(entry_path, "/");
         strcat(entry_path, entry->name);
     }

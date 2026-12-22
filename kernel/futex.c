@@ -404,7 +404,7 @@ static int futex_wakelike(int op, addr_t uaddr, dword_t wake_max, dword_t requeu
         list_for_each_entry_safe(&futex->queue, wait, tmp, queue) {
             if (requeued >= requeue_max)
                 break;
-            // sketchy as hell
+            // move the waiter to the other futex's queue directly
             list_remove(&wait->queue);
             list_add_tail(&futex2->queue, &wait->queue);
             assert(futex->refcount > 1); // should be true because this function keeps a reference

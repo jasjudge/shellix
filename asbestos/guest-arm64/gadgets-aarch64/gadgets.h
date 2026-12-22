@@ -163,7 +163,7 @@ _addr   .req x7    // Changed from x3/x4 to x7 to avoid conflict with guest low 
 back_\id:
 .endm
 
-.macro \type\()_bullshit size, id
+.macro \type\()_slow_path size, id
 handle_miss_\id :
     bl NAME(handle_\type\()_miss)
     cbz x0, segfault_\type\()_\id

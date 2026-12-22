@@ -6860,7 +6860,7 @@ make_fp_across fminnmv, fminnmv
 
     write_done 128, str_q_1
     gret
-    write_bullshit 128, str_q_1
+    write_slow_path 128, str_q_1
 
 /*
  * STUR Qn, [addr] - Same as STR Q but address already includes offset
@@ -6910,7 +6910,7 @@ make_fp_across fminnmv, fminnmv
 
     write_done 256, stp_q_1
     gret
-    write_bullshit 256, stp_q_1
+    write_slow_path 256, stp_q_1
 
 /*
  * ==========================================================================
@@ -6942,7 +6942,7 @@ make_fp_across fminnmv, fminnmv
     write_done 8, str_simd_b_1
     mov _addr, x24          // Restore guest address
     gret
-    write_bullshit 8, str_simd_b_1
+    write_slow_path 8, str_simd_b_1
 
 /*
  * STR Ht, [Xn, #imm] - Store halfword from SIMD register
@@ -6964,7 +6964,7 @@ make_fp_across fminnmv, fminnmv
     write_done 16, str_simd_h_1
     mov _addr, x24          // Restore guest address
     gret
-    write_bullshit 16, str_simd_h_1
+    write_slow_path 16, str_simd_h_1
 
 /*
  * STR St, [Xn, #imm] - Store single (32-bit) from SIMD register
@@ -6984,7 +6984,7 @@ make_fp_across fminnmv, fminnmv
     write_done 32, str_simd_s_1
     mov _addr, x24          // Restore guest address
     gret
-    write_bullshit 32, str_simd_s_1
+    write_slow_path 32, str_simd_s_1
 
 /*
  * STR Dt, [Xn, #imm] - Store double (64-bit) from SIMD register
@@ -7004,7 +7004,7 @@ make_fp_across fminnmv, fminnmv
     write_done 64, str_simd_d_1
     mov _addr, x24          // Restore guest address
     gret
-    write_bullshit 64, str_simd_d_1
+    write_slow_path 64, str_simd_d_1
 
 /*
  * STR Qt, [Xn, #imm] - Store quad (128-bit) from SIMD register
@@ -7029,7 +7029,7 @@ make_fp_across fminnmv, fminnmv
     write_done 128, str_simd_q_1
     mov _addr, x23          // Restore guest address
     gret
-    write_bullshit 128, str_simd_q_1
+    write_slow_path 128, str_simd_q_1
 
 /*
  * LDR Bt, [Xn, #imm] - Load byte into SIMD register
@@ -7052,7 +7052,7 @@ make_fp_across fminnmv, fminnmv
     str xzr, [x9, #8]
     mov _addr, x24              // Restore guest address
     gret
-    read_bullshit 8, ldr_simd_b_1
+    read_slow_path 8, ldr_simd_b_1
 
 /*
  * LDR Ht, [Xn, #imm] - Load halfword into SIMD register
@@ -7073,7 +7073,7 @@ make_fp_across fminnmv, fminnmv
     str xzr, [x9, #8]
     mov _addr, x24              // Restore guest address
     gret
-    read_bullshit 16, ldr_simd_h_1
+    read_slow_path 16, ldr_simd_h_1
 
 /*
  * LDR St, [Xn, #imm] - Load single into SIMD register
@@ -7094,7 +7094,7 @@ make_fp_across fminnmv, fminnmv
     str xzr, [x9, #8]
     mov _addr, x24              // Restore guest address
     gret
-    read_bullshit 32, ldr_simd_s_1
+    read_slow_path 32, ldr_simd_s_1
 
 /*
  * LDR Dt, [Xn, #imm] - Load double into SIMD register
@@ -7115,7 +7115,7 @@ make_fp_across fminnmv, fminnmv
     str xzr, [x9, #8]
     mov _addr, x24              // Restore guest address
     gret
-    read_bullshit 64, ldr_simd_d_1
+    read_slow_path 64, ldr_simd_d_1
 
 /*
  * LDR Qt, [Xn, #imm] - Load quad into SIMD register
@@ -7167,7 +7167,7 @@ make_fp_across fminnmv, fminnmv
 
     mov _addr, x24              // Restore guest address
     gret
-    read_bullshit 128, ldr_simd_q_1
+    read_slow_path 128, ldr_simd_q_1
 
 /*
  * ==========================================================================
@@ -7204,7 +7204,7 @@ make_fp_across fminnmv, fminnmv
     write_done 64, stp_simd_s_1
     mov _addr, x25
     gret
-    write_bullshit 64, stp_simd_s_1
+    write_slow_path 64, stp_simd_s_1
 
 /*
  * STP Dt, Dt2, [addr] - Store pair of 64-bit SIMD registers
@@ -7231,7 +7231,7 @@ make_fp_across fminnmv, fminnmv
     write_done 128, stp_simd_d_1
     mov _addr, x25
     gret
-    write_bullshit 128, stp_simd_d_1
+    write_slow_path 128, stp_simd_d_1
 
 
 /*
@@ -7270,7 +7270,7 @@ make_fp_across fminnmv, fminnmv
     // Restore guest address for writeback
     mov _addr, x25
     gret
-    write_bullshit 256, stp_simd_q_1
+    write_slow_path 256, stp_simd_q_1
 
 /*
  * LDP St, St2, [addr] - Load pair of 32-bit SIMD registers
@@ -7298,7 +7298,7 @@ make_fp_across fminnmv, fminnmv
     str x12, [x10]
     str xzr, [x10, #8]
     gret
-    read_bullshit 64, ldp_simd_s_1
+    read_slow_path 64, ldp_simd_s_1
 
 /*
  * LDP Dt, Dt2, [addr] - Load pair of 64-bit SIMD registers
@@ -7324,7 +7324,7 @@ make_fp_across fminnmv, fminnmv
     str x12, [x10]
     str xzr, [x10, #8]
     gret
-    read_bullshit 128, ldp_simd_d_1
+    read_slow_path 128, ldp_simd_d_1
 
 /*
  * LDP Qt, Qt2, [addr] - Load pair of 128-bit SIMD registers
@@ -7352,7 +7352,7 @@ make_fp_across fminnmv, fminnmv
     str x13, [x10]
     str x14, [x10, #8]
     gret
-    read_bullshit 256, ldp_simd_q_1
+    read_slow_path 256, ldp_simd_q_1
 
 /*
  * MOVI/MVNI - Move immediate to vector

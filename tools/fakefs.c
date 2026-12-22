@@ -42,7 +42,8 @@ static bool progress_update(struct progress *p, double progress, const char *mes
 
 // This isn't linked with shellix which is why there's so much copy/pasted code
 
-// I hate this code
+// Normalizes a path to the form ("/" component)*: drops "." components and
+// repeated slashes. Returns false for a path with a ".." component.
 static bool path_normalize(const char *path, char *out) {
 #define ends_path(c) (c == '\0' || c == '/')
     // normalized format:
@@ -119,7 +120,7 @@ bool fakefs_import(const char *archive_path, const char *fs, struct fakefsify_er
 
     bool archive_has_root = false;
 
-    // do actual shit
+    // copy each archive entry into the filesystem
     struct archive_entry *entry;
     while ((err = archive_read_next_header(archive, &entry)) == ARCHIVE_OK) {
         char entry_path[MAX_PATH];
