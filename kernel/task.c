@@ -2,6 +2,9 @@
 #include <errno.h>
 #include <pthread.h>
 #include <signal.h>
+#if defined(__APPLE__)
+#include <pthread/qos.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -256,6 +259,13 @@ static void *task_thread(void *vtask) {
     sigset_t none;
     sigemptyset(&none);
     pthread_sigmask(SIG_SETMASK, &none, NULL);
+#if defined(__APPLE__)
+    // The same goes for the scheduling class: a GCD worker thread's default
+    // one let iOS keep programs on the efficiency cores, and two busy threads
+    // were each a third slower than one. User-initiated runs on the
+    // performance cores but stays below the screen's own thread.
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
+#endif
     current = vtask;
     lock(&pids_lock);
     current->cpu_thread = pthread_self();

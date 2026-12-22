@@ -198,7 +198,7 @@
     static dispatch_queue_t queue;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        queue = dispatch_queue_create("com.jasjudge.shellix.session-start", DISPATCH_QUEUE_SERIAL);
+        queue = dispatch_queue_create("com.jasjudge.shellix.session-start", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
     });
     self.sessionTerminal = nil;
     dispatch_async(queue, ^{
