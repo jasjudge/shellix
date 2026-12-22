@@ -2303,6 +2303,36 @@ static void test_exec_scripts_855(void) {
     rmdir(dir);
 }
 
+// Long command lines: up to a quarter of the stack limit (6 MB at most) in
+// all, 128K per argument, like Linux (Shellix used to stop at 128K in all)
+static int exec_many_args(int n, size_t len) {
+    char **av = calloc(n + 2, sizeof(char *));
+    char *arg = malloc(len + 1);
+    if (av == NULL || arg == NULL)
+        return -1;
+    memset(arg, 'a', len);
+    arg[len] = '\0';
+    av[0] = "/bin/true";
+    for (int i = 1; i <= n; i++)
+        av[i] = arg;
+    pid_t c = fork();
+    if (c == 0) {
+        execv(av[0], av);
+        _exit(errno == E2BIG ? 7 : 8);
+    }
+    int status = 0;
+    waitpid(c, &status, 0);
+    free(av);
+    free(arg);
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+static void test_exec_arg_max_855(void) {
+    check(exec_many_args(1024, 1023) == 0, "execve takes 1 MB of arguments");
+    check(exec_many_args(8192, 1023) == 7, "execve gives E2BIG for 8 MB of arguments");
+    check(exec_many_args(1, 200000) == 7, "execve gives E2BIG for one 200K argument");
+}
+
 // A signal to a process group reaches every member, not just the leader
 static void test_pgroup_854(void) {
     for (int mode = 0; mode < 2; mode++) {
@@ -2444,6 +2474,7 @@ int main(int argc, char **argv) {
     test_proc_cmdline_fdinfo_855();
     test_tty_line_keys_855();
     test_exec_scripts_855();
+    test_exec_arg_max_855();
 
     printf("\n================ RESULT ================\n");
     printf("  PASS: %d    FAIL: %d\n", pass, fail);

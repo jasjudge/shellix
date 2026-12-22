@@ -23,7 +23,25 @@
 #include "kernel/builtin.h"
 #include "fs/path.h"
 
-#define ARGV_MAX 32 * PAGE_SIZE
+// Like Linux: one argument or variable can be up to 32 pages, and all of them
+// together (with a pointer each) up to a quarter of the stack limit, at most
+// 6 MB and at least 128K. Shellix used to allow 128K in all, so long command
+// lines (xargs, find -exec +, big builds) failed with E2BIG.
+#define ARG_STRLEN_MAX (32 * PAGE_SIZE)
+#define ARGS_MIN (32 * PAGE_SIZE)
+#define ARGS_MAX_CAP (6 * 1024 * 1024)
+#include "kernel/resource.h"
+static size_t exec_args_max(void) {
+    rlim_t_ stack = rlimit(RLIMIT_STACK_);
+    size_t limit = ARGS_MAX_CAP;
+    if (stack / 4 < limit)
+        limit = stack / 4;
+    if (limit < ARGS_MIN)
+        limit = ARGS_MIN;
+    return limit;
+}
+// room for the arguments Shellix adds itself (Node's flags)
+#define ARGS_EXTRA 4096
 
 // Use architecture-appropriate ELF structures
 typedef struct elf_header64 exec_elf_header;
@@ -580,12 +598,11 @@ static int shebang_exec(struct fd *fd, const char *file, struct exec_args argv, 
     size_t extra_args_size = strlen(interpreter) + 1 + strlen(file) + 1;
     if (argument)
         extra_args_size += strlen(argument) + 1;
-    if (args_rest_size + extra_args_size >= ARGV_MAX)
+    if (args_rest_size + extra_args_size >= exec_args_max() + ARGS_EXTRA)
         return _E2BIG;
 
-    // on the heap: ARGV_MAX is 128K, too much for a host thread's stack
-    // once interpreters nest
-    char *new_argv_buf = malloc(ARGV_MAX);
+    // on the heap: it can be megabytes, too much for a host thread's stack
+    char *new_argv_buf = malloc(args_rest_size + extra_args_size + 1);
     if (new_argv_buf == NULL)
         return _ENOMEM;
     struct exec_args new_argv = {.args = new_argv_buf};
@@ -726,7 +743,7 @@ int do_execve(const char *file, size_t argc, const char *argv_p, const char *env
     return __do_execve(file, argv, envp);
 }
 
-static ssize_t user_read_string_array(addr_t addr, char *buf, size_t max) {
+static ssize_t user_read_string_array(addr_t addr, char *buf, size_t max, size_t *used) {
     size_t i = 0;
     size_t p = 0;
     for (;;) {
@@ -738,7 +755,7 @@ static ssize_t user_read_string_array(addr_t addr, char *buf, size_t max) {
             break;
         size_t str_p = 0;
         for (;;) {
-            if (p >= max)
+            if (p >= max || str_p >= ARG_STRLEN_MAX)
                 return _E2BIG;
             if (user_get(str_addr + str_p, buf[p]))
                 return _EFAULT;
@@ -752,25 +769,35 @@ static ssize_t user_read_string_array(addr_t addr, char *buf, size_t max) {
     if (p >= max)
         return _E2BIG;
     buf[p] = '\0';
+    if (used != NULL)
+        *used = p + (i + 1) * ELF_PTR_SIZE;
     return i;
 }
 
 static dword_t execve_path(const char *filename, addr_t argv_addr, addr_t envp_addr) {
     int err = _ENOMEM;
-    char *argv = malloc(ARGV_MAX);
+    size_t args_max = exec_args_max();
+    size_t argv_used = 0, envp_used = 0;
+    // malloc'd pages that aren't written to cost nothing
+    size_t argv_buf_size = args_max + ARGS_EXTRA;
+    char *argv = malloc(argv_buf_size);
     if (argv == NULL)
         goto err_free_argv;
-    ssize_t argc = user_read_string_array(argv_addr, argv, ARGV_MAX);
+    ssize_t argc = user_read_string_array(argv_addr, argv, args_max, &argv_used);
     if (argc < 0) {
         err = argc;
         goto err_free_argv;
     }
 
-    char *envp = malloc(ARGV_MAX);
+    char *envp = malloc(args_max + 1);
     if (envp == NULL)
         goto err_free_envp;
+    if (argv_used >= args_max) {
+        err = _E2BIG;
+        goto err_free_envp;
+    }
     if (envp_addr != 0) {
-        err = user_read_string_array(envp_addr, envp, ARGV_MAX);
+        err = user_read_string_array(envp_addr, envp, args_max - argv_used, &envp_used);
         if (err < 0)
             goto err_free_envp;
     } else {
@@ -935,7 +962,7 @@ static dword_t execve_path(const char *filename, addr_t argv_addr, addr_t envp_a
                     q += strlen(q) + 1;
                 }
 
-                if (!found && total_used + arg_len + 1 <= ARGV_MAX) {
+                if (!found && total_used + arg_len + 1 <= argv_buf_size) {
                     char *after_argv0 = argv + strlen(argv) + 1;
                     size_t tail = total_used - (after_argv0 - argv);
                     memmove(after_argv0 + arg_len, after_argv0, tail);
