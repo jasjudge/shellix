@@ -60,6 +60,19 @@ bool inode_is_open(struct mount *mount, ino_t ino) {
     return open;
 }
 
+bool inode_trylock_closed(struct mount *mount, ino_t ino) {
+    if (trylock(&inodes_lock) != 0)
+        return false;
+    if (inode_get_data(mount, ino) != NULL) {
+        unlock(&inodes_lock);
+        return false;
+    }
+    return true;
+}
+void inode_unlock_closed(void) {
+    unlock(&inodes_lock);
+}
+
 void inode_check_orphaned(struct mount *mount, ino_t ino) {
     lock(&inodes_lock);
     struct inode_data *inode = inode_get_data(mount, ino);

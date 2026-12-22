@@ -157,6 +157,17 @@ static int fakefs_unlink(struct mount *mount, const char *path) {
         return err;
     }
     ino_t ino = path_unlink(fs, path);
+    // Usually the file isn't open, and its cleanup can go in this commit
+    // instead of a second one (each commit writes the journal)
+    if (inode_trylock_closed(mount, ino)) {
+        sqlite3_bind_int64(fs->stmt.try_cleanup_inode, 1, ino);
+        db_exec_reset(fs, fs->stmt.try_cleanup_inode);
+        fake_cache_forget_inode(fs, ino);
+        inode_clear_orphan(fs, ino);
+        db_commit(fs);
+        inode_unlock_closed();
+        return 0;
+    }
     db_commit(fs);
     inode_check_orphaned(mount, ino);
     return 0;

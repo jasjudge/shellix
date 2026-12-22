@@ -48,6 +48,13 @@ struct inode_data *inode_get_unlocked(struct mount *mount, ino_t inode);
 
 // calls mount->fs->inode_orphaned if this inode is orphaned, while holding indoes_lock
 void inode_check_orphaned(struct mount *mount, ino_t ino);
+// For a filesystem that wants to clean up a removed inode inside the same
+// write transaction: true if nobody has it open, and then nobody can open it
+// until inode_unlock_closed. Never waits (the usual order is inodes_lock
+// first, then the filesystem's own lock), so false only means "do it later
+// with inode_check_orphaned".
+bool inode_trylock_closed(struct mount *mount, ino_t ino);
+void inode_unlock_closed(void);
 
 // file locking stuff (maybe should go in kernel/calls.h?)
 
