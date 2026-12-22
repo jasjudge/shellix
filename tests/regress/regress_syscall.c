@@ -2046,6 +2046,75 @@ static void test_prot_none_855(void) {
     munmap((void *) q, pg);
 }
 
+// Queued signals arrive one handler at a time: the lowest-numbered first and
+// several instances of one real-time signal in the order they were sent, each
+// handler running with its sa_mask in effect (signal(7))
+static volatile int rt_order_sig[32], rt_order_val[32], rt_order_n;
+static volatile int rt_order_still_pending = -1, rt_order_held_back = -1;
+static void rt_order_handler(int sig, siginfo_t *info, void *uc) {
+    (void) uc;
+    if (rt_order_n < 32) {
+        rt_order_sig[rt_order_n] = sig;
+        rt_order_val[rt_order_n] = info->si_value.sival_int;
+    }
+    if (rt_order_n++ == 0 && sig == SIGRTMIN + 1) {
+        sigset_t pending;
+        sigpending(&pending);
+        rt_order_still_pending = sigismember(&pending, SIGRTMIN + 1);
+    }
+    if (rt_order_n == 1 && sig == SIGUSR1) {
+        sigset_t pending;
+        sigpending(&pending);
+        rt_order_held_back = 1;
+        for (int s = SIGRTMIN + 1; s <= SIGRTMIN + 4; s++)
+            if (!sigismember(&pending, s))
+                rt_order_held_back = 0;
+    }
+}
+
+static void test_rt_signal_order_855(void) {
+    struct sigaction sa = {0}, old[5];
+    sa.sa_sigaction = rt_order_handler;
+    sa.sa_flags = SA_SIGINFO;
+    sigfillset(&sa.sa_mask);
+    int sigs[5] = {SIGUSR1, SIGRTMIN + 1, SIGRTMIN + 2, SIGRTMIN + 3, SIGRTMIN + 4};
+    sigset_t block, oldmask;
+    sigemptyset(&block);
+    for (int i = 0; i < 5; i++) {
+        sigaction(sigs[i], &sa, &old[i]);
+        sigaddset(&block, sigs[i]);
+    }
+
+    // Two instances of SIGRTMIN+1 only: the first handler sees the second
+    // one still pending
+    sigprocmask(SIG_BLOCK, &block, &oldmask);
+    for (int i = 0; i < 2; i++)
+        sigqueue(getpid(), SIGRTMIN + 1, (union sigval) {.sival_int = i});
+    rt_order_n = 0;
+    sigprocmask(SIG_SETMASK, &oldmask, NULL);
+    check(rt_order_n == 2 && rt_order_still_pending == 1,
+            "a real-time signal stays pending while another instance is queued");
+
+    // 12 real-time signals over 4 numbers, newest numbers first, then SIGUSR1
+    sigprocmask(SIG_BLOCK, &block, &oldmask);
+    for (int i = 0; i < 12; i++)
+        sigqueue(getpid(), SIGRTMIN + 4 - i % 4, (union sigval) {.sival_int = i});
+    sigqueue(getpid(), SIGUSR1, (union sigval) {.sival_int = 99});
+    rt_order_n = 0;
+    sigprocmask(SIG_SETMASK, &oldmask, NULL);
+    // Linux: SIGUSR1, then SIGRTMIN+1 3 7 11, +2 2 6 10, +3 1 5 9, +4 0 4 8
+    int ok = rt_order_n == 13 && rt_order_sig[0] == SIGUSR1;
+    for (int i = 1; ok && i < 13; i++) {
+        int num = (i - 1) / 3, nth = (i - 1) % 3;
+        ok = rt_order_sig[i] == SIGRTMIN + 1 + num && rt_order_val[i] == 3 - num + 4 * nth;
+    }
+    check(ok, "queued signals arrive lowest-numbered first, each real-time signal in sending order");
+    check(rt_order_held_back == 1, "signals a handler's sa_mask blocks stay pending while it runs");
+
+    for (int i = 0; i < 5; i++)
+        sigaction(sigs[i], &old[i], NULL);
+}
+
 // A signal to a process group reaches every member, not just the leader
 static void test_pgroup_854(void) {
     for (int mode = 0; mode < 2; mode++) {
@@ -2183,6 +2252,7 @@ int main(int argc, char **argv) {
     test_hangups_852();
     test_pgroup_854();
     test_prot_none_855();
+    test_rt_signal_order_855();
 
     printf("\n================ RESULT ================\n");
     printf("  PASS: %d    FAIL: %d\n", pass, fail);

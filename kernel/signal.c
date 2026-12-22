@@ -472,6 +472,41 @@ static void tell_parent(void) {
     unlock(&pids_lock);
 }
 
+// Signals that a fault raises in the program itself go first, as in Linux
+// (SYNCHRONOUS_MASK in kernel/signal.c).
+#define SYNCHRONOUS_SIGNALS ((1ull << (SIGSEGV_ - 1)) | (1ull << (SIGBUS_ - 1)) | \
+        (1ull << (SIGILL_ - 1)) | (1ull << (SIGTRAP_ - 1)) | (1ull << (SIGFPE_ - 1)) | \
+        (1ull << (SIGSYS_ - 1)))
+
+static bool signal_is_queued(struct task *task, int sig) {
+    struct sigqueue *sigqueue;
+    list_for_each_entry(&task->queue, sigqueue, queue)
+        if (sigqueue->info.sig == sig)
+            return true;
+    return false;
+}
+
+// The queued signal to deliver next, or NULL: a synchronous signal first,
+// then the lowest-numbered one, and for several instances of a real-time
+// signal the oldest (the queue is in arrival order). Must be called with
+// the task's sighand->lock.
+static struct sigqueue *next_queued_signal(struct task *task, sigset_t_ blocked) {
+    struct sigqueue *sigqueue, *best = NULL;
+    bool best_sync = false;
+    list_for_each_entry(&task->queue, sigqueue, queue) {
+        int sig = sigqueue->info.sig;
+        if (sigset_has(blocked, sig))
+            continue;
+        bool sync = sig < 64 && (SYNCHRONOUS_SIGNALS & (1ull << (sig - 1)));
+        if (best == NULL || (sync && !best_sync) ||
+                (sync == best_sync && sig < best->info.sig)) {
+            best = sigqueue;
+            best_sync = sync;
+        }
+    }
+    return best;
+}
+
 void receive_signals(void) {
     lock(&current->group->lock);
     bool was_stopped = current->group->stopped;
@@ -494,13 +529,18 @@ void receive_signals(void) {
         current->blocked = current->saved_mask;
     }
 
-    struct sigqueue *sigqueue, *tmp;
-    list_for_each_entry_safe(&current->queue, sigqueue, tmp, queue) {
+    // Like Linux's get_signal: take one signal at a time, in next_signal's
+    // order, and stop once a handler's frame is set up. The next pending
+    // signal is delivered after that handler returns (rt_sigreturn is a
+    // system call), with the handler's mask in effect. Setting up every
+    // frame in one pass ran the handlers in reverse order and ignored
+    // sa_mask between them.
+    struct sigqueue *sigqueue;
+    while ((sigqueue = next_queued_signal(current, blocked)) != NULL) {
         int sig = sigqueue->info.sig;
-        if (sigset_has(blocked, sig))
-            continue;
         list_remove(&sigqueue->queue);
-        sigset_del(&current->pending, sig);
+        if (!signal_is_queued(current, sig))
+            sigset_del(&current->pending, sig);
         posix_timer_note_received(current, &sigqueue->info);
 
         if (current->ptrace.traced && sig != SIGKILL_) {
@@ -520,6 +560,8 @@ void receive_signals(void) {
             receive_signal(sighand, &sigqueue->info);
         }
         free(sigqueue);
+        if (current->signal_handler_ran)
+            break;
     }
 
     unlock(&sighand->lock);
