@@ -50,6 +50,7 @@ struct tty *tty_alloc(struct tty_driver *driver, int type, int num) {
     cond_init(&tty->consumed);
     memset(tty->buf_flag, false, sizeof(tty->buf_flag));
     tty->bufsize = 0;
+    tty->lnext = false;
     tty->packet_flags = 0;
 
     return tty;
@@ -258,6 +259,48 @@ static void tty_echo(struct tty *tty, const char *data, size_t size) {
     tty->driver->ops->write(tty, data, size, false);
 }
 
+// Where the last character of the current line starts, or -1 if the line
+// is empty. With IUTF8, a character is its lead byte and the continuation
+// bytes after it, like Linux's eraser().
+static ssize_t tty_last_char(struct tty *tty, dword_t iflags) {
+    ssize_t i = tty->bufsize;
+    if (i == 0 || tty->buf_flag[i - 1])
+        return -1;
+    do {
+        i--;
+    } while (iflags & IUTF8_ && ((unsigned char) tty->buf[i] & 0xc0) == 0x80 &&
+            i > 0 && !tty->buf_flag[i - 1]);
+    return i;
+}
+
+// ERASE, KILL and WERASE: removes characters from the end of the line
+static void tty_erase(struct tty *tty, int kind, bool echo, dword_t lflags, dword_t iflags) {
+    unsigned char *cc = tty->termios.cc;
+    bool seen_word = false;
+    ssize_t start;
+    while ((start = tty_last_char(tty, iflags)) >= 0) {
+        unsigned char ch = tty->buf[start];
+        if (kind == VWERASE_) {
+            // trailing blanks and punctuation, then the word before them
+            bool word = ch == '_' || ch >= 0x80 ||
+                    (ch >= '0' && ch <= '9') || ((ch | 0x20) >= 'a' && (ch | 0x20) <= 'z');
+            if (word)
+                seen_word = true;
+            else if (seen_word)
+                break;
+        }
+        tty->bufsize = start;
+        if (echo) {
+            tty_echo(tty, "\b \b", 3);
+            if (lflags & ECHOCTL_ && (ch < ' ' || ch == '\x7f') &&
+                    !(ch == '\t' || ch == '\n' || ch == cc[VSTART_] || ch == cc[VSTOP_]))
+                tty_echo(tty, "\b \b", 3);
+        }
+        if (kind == VERASE_)
+            break;
+    }
+}
+
 static bool tty_send_input_signal(struct tty *tty, char ch, sigset_t_ *queue) {
     if (!(tty->termios.lflags & ISIG_))
         return false;
@@ -303,6 +346,12 @@ ssize_t tty_input(struct tty *tty, const char *input, size_t size, bool blocking
             char ch = input[i];
             bool echo = lflags & ECHO_;
 
+            if (tty->lnext) {
+                // the character after VLNEXT is input, whatever it is, and
+                // isn't translated (its echo replaces the ^ shown for VLNEXT)
+                tty->lnext = false;
+                goto no_special;
+            }
             if (iflags & INLCR_ && ch == '\n')
                 ch = '\r';
             else if (iflags & ICRNL_ && ch == '\r')
@@ -313,28 +362,20 @@ ssize_t tty_input(struct tty *tty, const char *input, size_t size, bool blocking
             if (ch == '\0') {
                 // '\0' is used to disable cc entries
                 goto no_special;
-            } else if (ch == cc[VERASE_] || ch == cc[VKILL_]) {
+            } else if (lflags & IEXTEN_ && ch == cc[VLNEXT_]) {
+                // Linux echoes ^ and a backspace, so the next character
+                // shows where the ^ was
+                tty->lnext = true;
+                if (echo)
+                    tty_echo(tty, "^\b", 2);
+                echo = false;
+            } else if (ch == cc[VERASE_] || ch == cc[VKILL_] ||
+                    (lflags & IEXTEN_ && ch == cc[VWERASE_])) {
                 // FIXME ECHOE and ECHOK are supposed to enable these
                 // ECHOKE enables erasing the line instead of echoing the kill char and outputting a newline
-                echo = lflags & ECHOK_;
-                int count = tty->bufsize;
-                if (ch == cc[VERASE_] && tty->bufsize > 0) {
-                    echo = lflags & ECHOE_;
-                    count = 1;
-                }
-                if (!(lflags & ECHO_))
-                    echo = false;
-                for (int i = 0; i < count; i++) {
-                    // don't delete past a flag
-                    if (tty->buf_flag[tty->bufsize - 1])
-                        break;
-                    tty->bufsize--;
-                    if (echo) {
-                        tty_echo(tty, "\b \b", 3);
-                        if (SHOULD_ECHOCTL(tty->buf[tty->bufsize]))
-                            tty_echo(tty, "\b \b", 3);
-                    }
-                }
+                int kind = ch == cc[VERASE_] ? VERASE_ : ch == cc[VKILL_] ? VKILL_ : VWERASE_;
+                echo = echo && (kind == VKILL_ ? lflags & ECHOK_ : lflags & ECHOE_);
+                tty_erase(tty, kind, echo, lflags, iflags);
                 echo = false;
             } else if (ch == cc[VEOF_]) {
                 ch = '\0';
@@ -793,6 +834,9 @@ static int tty_mode_ioctl(struct tty *in_tty, int cmd, void *arg) {
         case TCSETSW_:
             // we have no output buffer currently
         case TCSETS_:
+            // like Linux, switching canonical mode forgets a pending VLNEXT
+            if ((tty->termios.lflags ^ ((struct termios_ *) arg)->lflags) & ICANON_)
+                tty->lnext = false;
             tty->termios = *(struct termios_ *) arg;
             break;
 

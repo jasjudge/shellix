@@ -2179,6 +2179,58 @@ static void test_proc_cmdline_fdinfo_855(void) {
                          : "fdinfo flags show O_LARGEFILE and follow close-on-exec (/proc file)");
         close(fd);
     }
+// Line editing in canonical mode: WERASE (^W) erases a word, LNEXT (^V)
+// takes the next character literally, and with IUTF8 ERASE removes a whole
+// UTF-8 character, like Linux's n_tty
+static int tty_line(const char *typed, size_t typed_len, tcflag_t iflag_extra, char *out, size_t size) {
+    int m = posix_openpt(O_RDWR | O_NOCTTY);
+    if (m < 0 || grantpt(m) < 0 || unlockpt(m) < 0)
+        return -1;
+    int s = open(ptsname(m), O_RDWR | O_NOCTTY);
+    if (s < 0) {
+        close(m);
+        return -1;
+    }
+    struct termios t;
+    tcgetattr(s, &t);
+    t.c_lflag = ICANON | IEXTEN | ISIG;
+    t.c_iflag = ICRNL | iflag_extra;
+    t.c_cc[VERASE] = 0x7f;
+    t.c_cc[VWERASE] = 0x17;
+    t.c_cc[VLNEXT] = 0x16;
+    t.c_cc[VINTR] = 0x03;
+    tcsetattr(s, TCSANOW, &t);
+    write(m, typed, typed_len);
+    struct pollfd p = {s, POLLIN, 0};
+    int n = poll(&p, 1, 1000) > 0 ? read(s, out, size) : -1;
+    close(s);
+    close(m);
+    return n;
+}
+
+static void test_tty_line_keys_855(void) {
+    static const struct {
+        const char *typed, *want;
+        int iutf8;
+        const char *what;
+    } cases[] = {
+        {"one two\x17three\n", "one three\n", 0, "^W erases the last word"},
+        {"foo bar  \x17\n", "foo \n", 0, "^W erases trailing blanks and the word before them"},
+        {"a.b\x17\n", "a.\n", 0, "^W stops at punctuation"},
+        {"a\x16\x7f" "b\n", "a\x7f" "b\n", 0, "^V makes DEL a plain character"},
+        {"a\x16\x03" "b\n", "a\x03" "b\n", 0, "^V makes ^C a plain character, with no SIGINT"},
+        {"x\x16\rY\n", "x\rY\n", 0, "^V keeps a carriage return untranslated"},
+        {"x\xc3\xa9\x7f\n", "x\n", 1, "with IUTF8, DEL erases a 2-byte character"},
+        {"x\xe2\x82\xac\x7f\n", "x\n", 1, "with IUTF8, DEL erases a 3-byte character"},
+    };
+    struct sigaction ign = {.sa_handler = SIG_IGN}, old;
+    sigaction(SIGINT, &ign, &old);
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        char out[64] = {0};
+        int n = tty_line(cases[i].typed, strlen(cases[i].typed), cases[i].iutf8 ? IUTF8 : 0, out, sizeof(out));
+        check(n == (int) strlen(cases[i].want) && memcmp(out, cases[i].want, n) == 0, cases[i].what);
+    }
+    sigaction(SIGINT, &old, NULL);
 }
 
 // A signal to a process group reaches every member, not just the leader
@@ -2320,6 +2372,7 @@ int main(int argc, char **argv) {
     test_prot_none_855();
     test_rt_signal_order_855();
     test_proc_cmdline_fdinfo_855();
+    test_tty_line_keys_855();
 
     printf("\n================ RESULT ================\n");
     printf("  PASS: %d    FAIL: %d\n", pass, fail);
