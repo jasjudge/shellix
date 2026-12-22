@@ -12,6 +12,7 @@
 #include "kernel/errno.h"
 #include "kernel/calls.h"
 #include "kernel/inotify.h"
+#include "fs/fsprof.h"
 
 struct mount *find_mount_and_trim_path_bind(char *path, struct mount **bind) {
     struct mount *mount = mount_find(path);
@@ -285,7 +286,7 @@ static struct fd *openat_path(struct fd *at, const char *path_raw, int flags, in
     struct statbuf old_stat;
     bool may_create = flags & O_CREAT_ && !readonly && inotify_wanted(IN_CREATE_);
     bool existed = may_create && mount->fs->stat(mount, path, &old_stat) >= 0;
-    struct fd *fd = mount->fs->open(mount, path, readonly ? flags & ~(O_CREAT_ | O_TRUNC_) : flags, mode);
+    struct fd *fd = FSPROF_OP(mount->fs->open(mount, path, readonly ? flags & ~(O_CREAT_ | O_TRUNC_) : flags, mode));
     if (IS_ERR(fd) && readonly && PTR_ERR(fd) == _ENOENT && flags & O_CREAT_)
         fd = ERR_PTR(_EROFS);
     if (IS_ERR(fd)) {
@@ -501,7 +502,7 @@ int generic_linkat(struct fd *src_at, const char *src_raw, struct fd *dst_at, co
     else if (mount->fs->link == NULL)
         err = _EPERM;
     else
-        err = mount->fs->link(mount, src, dst);
+        err = FSPROF_OP(mount->fs->link(mount, src, dst));
     if (err >= 0) {
         inotify_path_event(mount, src, IN_ATTRIB_);
         inotify_name_event(mount, dst, IN_CREATE_, 0);
@@ -530,7 +531,7 @@ int generic_unlinkat(struct fd *at, const char *path_raw) {
     bool watched = inotify_before_change(mount, path, &old_stat);
     bool affects_paths = watched ? S_ISDIR(old_stat.mode) || S_ISLNK(old_stat.mode) : name_affects_paths(mount, path);
     if (mount->fs->unlink)
-        err = mount->fs->unlink(mount, path);
+        err = FSPROF_OP(mount->fs->unlink(mount, path));
     if (err >= 0 && watched) {
         inotify_unlinked(mount, &old_stat);
         inotify_name_event(mount, path, IN_DELETE_, 0);
@@ -573,7 +574,7 @@ int generic_renameat(struct fd *src_at, const char *src_raw, struct fd *dst_at, 
     else if (mount->fs->rename == NULL)
         err = _EPERM;
     else
-        err = mount->fs->rename(mount, src, dst, flags);
+        err = FSPROF_OP(mount->fs->rename(mount, src, dst, flags));
     if (err >= 0 && watched)
         inotify_renamed(mount, src, dst, &src_stat, replaced ? &dst_stat : NULL, flags & RENAME_EXCHANGE_);
     if (affects_paths)
@@ -593,7 +594,7 @@ int generic_symlinkat(const char *target, struct fd *at, const char *link_raw) {
         return err;
     err = _EPERM;
     if (mount->fs->symlink)
-        err = mount->fs->symlink(mount, target, link);
+        err = FSPROF_OP(mount->fs->symlink(mount, target, link));
     if (err >= 0)
         inotify_name_event(mount, link, IN_CREATE_, 0);
     path_cache_invalidate();
@@ -616,7 +617,7 @@ int generic_mknodat(struct fd *at, const char *path_raw, mode_t_ mode, dev_t_ de
         return err;
     err = _EPERM;
     if (mount->fs->mknod)
-        err = mount->fs->mknod(mount, path, mode, dev);
+        err = FSPROF_OP(mount->fs->mknod(mount, path, mode, dev));
     if (err >= 0)
         inotify_name_event(mount, path, IN_CREATE_, 0);
     // not a folder or a link (refused above), so no path means anything else now
@@ -648,7 +649,7 @@ int generic_setattrat(struct fd *at, const char *path_raw, struct attr attr, boo
     }
     err = _EPERM;
     if (mount->fs->setattr)
-        err = mount->fs->setattr(mount, path, attr);
+        err = FSPROF_OP(mount->fs->setattr(mount, path, attr));
     if (err >= 0)
         inotify_path_event(mount, path, attr.type == attr_size ? IN_MODIFY_ : IN_ATTRIB_);
     mount_release(mount);
@@ -665,7 +666,7 @@ int generic_utime(struct fd *at, const char *path_raw, struct timespec atime, st
         return err;
     err = _EPERM;
     if (mount->fs->utime)
-        err = mount->fs->utime(mount, path, atime, mtime);
+        err = FSPROF_OP(mount->fs->utime(mount, path, atime, mtime));
     if (err >= 0)
         inotify_path_event(mount, path, IN_ATTRIB_);
     mount_release(mount);
@@ -695,7 +696,7 @@ int generic_mkdirat(struct fd *at, const char *path_raw, mode_t_ mode) {
         return err;
     err = _EPERM;
     if (mount->fs->mkdir)
-        err = mount->fs->mkdir(mount, path, mode);
+        err = FSPROF_OP(mount->fs->mkdir(mount, path, mode));
     if (err >= 0)
         inotify_name_event(mount, path, IN_CREATE_ | IN_ISDIR_, 0);
     path_cache_invalidate();
@@ -729,7 +730,7 @@ int generic_rmdirat(struct fd *at, const char *path_raw) {
     struct statbuf old_stat;
     bool watched = inotify_before_change(mount, path, &old_stat);
     if (mount->fs->rmdir)
-        err = mount->fs->rmdir(mount, path);
+        err = FSPROF_OP(mount->fs->rmdir(mount, path));
     if (err >= 0 && watched) {
         inotify_unlinked(mount, &old_stat);
         inotify_name_event(mount, path, IN_DELETE_ | IN_ISDIR_, 0);

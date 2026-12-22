@@ -16,6 +16,7 @@
 #include "kernel/fs.h"
 #include "fs/fd.h"
 #include "fs/path.h"
+#include "fs/fsprof.h"
 
 const char *proc_shellix_version = "";
 char **(*get_all_defaults_keys)(void);
@@ -207,6 +208,18 @@ static int proc_shellix_show_poll_spin(struct proc_entry *UNUSED(entry), struct 
 }
 static ssize_t proc_shellix_write_poll_spin(struct proc_entry *UNUSED(entry), struct proc_data *data, off_t UNUSED(off)) {
     return poll_spin_control(data->data, data->size) == 0 ? (ssize_t) data->size : _EINVAL;
+}
+
+// Where file operations spend their time (fs/fsprof.c)
+static int proc_shellix_show_fsprof(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+    char text[1024];
+    fsprof_describe(text, sizeof(text));
+    proc_printf(buf, "%s", text);
+    return 0;
+}
+static ssize_t proc_shellix_write_fsprof(struct proc_entry *UNUSED(entry), struct proc_data *data, off_t UNUSED(off)) {
+    fsprof_reset();
+    return (ssize_t) data->size;
 }
 
 static int proc_shellix_show_keepalive(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
@@ -409,6 +422,7 @@ struct proc_children proc_shellix_children = PROC_CHILDREN({
     {".defaults", S_IFDIR, .readdir = proc_shellix_underlying_defaults_readdir},
     {"defaults", S_IFDIR, .readdir = proc_shellix_defaults_readdir},
     {"documents", .show = proc_shellix_show_documents},
+    {"fsprof", .show = proc_shellix_show_fsprof, .pwrite = proc_shellix_write_fsprof},
 #ifdef SHELLIX_JIT
     {"jit", .show = proc_shellix_show_jit, .pwrite = proc_shellix_write_jit},
 #endif

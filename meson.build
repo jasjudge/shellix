@@ -165,6 +165,7 @@ src = [
     'fs/proc/net.c',
     'fs/proc/root.c',
     'fs/proc/sys.c',
+    'fs/fsprof.c',
     'fs/proc/pid.c',
 
     'fs/dyndev.c',

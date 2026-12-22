@@ -7,6 +7,7 @@
 #include "kernel/calls.h"
 #include "util/sync.h"
 #include "fs/path.h"
+#include "fs/fsprof.h"
 
 // === Path Normalize Cache ===
 //
@@ -317,7 +318,14 @@ static int getpath_cached(struct fd *at, char *out) {
     return 0;
 }
 
+static int path_normalize_untimed(struct fd *at, const char *path, char *out, int flags);
 int path_normalize(struct fd *at, const char *path, char *out, int flags) {
+    uint64_t start = fsprof_now();
+    int err = path_normalize_untimed(at, path, out, flags);
+    fsprof_add(FSPROF_LOOKUP, start);
+    return err;
+}
+static int path_normalize_untimed(struct fd *at, const char *path, char *out, int flags) {
     assert(at != NULL);
     if (strcmp(path, "") == 0)
         return _ENOENT;

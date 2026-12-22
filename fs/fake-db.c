@@ -10,6 +10,7 @@
 #include "debug.h"
 #include "misc.h"
 #include "fs/fake-db.h"
+#include "fs/fsprof.h"
 #include "util/signpost.h"
 
 // Memory cache in front of the database. Every path operation looked a path up
@@ -224,7 +225,19 @@ static void db_check_error(struct fakefs_db *fs) {
 #define DB_RETRY_MAX 50
 #define DB_RETRY_DELAY_US 20000  /* 20ms between retries = up to 1s total */
 
+static bool db_exec_retry_untimed(struct fakefs_db *fs, sqlite3_stmt *stmt);
 static bool db_exec_retry(struct fakefs_db *fs, sqlite3_stmt *stmt) {
+    uint64_t start = fsprof_now();
+    bool row = db_exec_retry_untimed(fs, stmt);
+    uint64_t took = fsprof_now() - start;
+    atomic_fetch_add_explicit(&fsprof_ns[fsprof_in_op ? FSPROF_OP_DB : FSPROF_LOOKUP_DB], took, memory_order_relaxed);
+    if (stmt == fs->stmt.commit) {
+        atomic_fetch_add_explicit(&fsprof_ns[FSPROF_COMMIT], took, memory_order_relaxed);
+        atomic_fetch_add_explicit(&fsprof_calls[FSPROF_COMMIT], 1, memory_order_relaxed);
+    }
+    return row;
+}
+static bool db_exec_retry_untimed(struct fakefs_db *fs, sqlite3_stmt *stmt) {
     for (int attempt = 0; attempt < DB_RETRY_MAX; attempt++) {
         int err = sqlite3_step(stmt);
         if (err == SQLITE_ROW || err == SQLITE_DONE || err == SQLITE_OK)
