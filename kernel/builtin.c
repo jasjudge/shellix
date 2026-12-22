@@ -1465,6 +1465,14 @@ void builtin_exec(const char *file, size_t argc, char *argv, char *envp) {
         return;
     const char *name = strrchr(argv, '/');
     name = name != NULL ? name + 1 : argv;
+    // `busybox gzip -d ...` is the same command as `gzip -d ...` (the
+    // arguments start one further on): it ran 20x slower than the short form
+    char *args = argv;
+    if (strcmp(name, "busybox") == 0 && argc >= 2) {
+        args = argv + strlen(argv) + 1;
+        argc--;
+        name = args;
+    }
     size_t command;
     for (command = 0; command < array_size(commands); command++)
         if (strcmp(commands[command].name, name) == 0)
@@ -1496,7 +1504,7 @@ void builtin_exec(const char *file, size_t argc, char *argv, char *envp) {
     pthread_cleanup_push(free, envp);
     pthread_cleanup_push(free_allocations, &b);
     b.argv = alloc(&b, (argc + 1) * sizeof(char *));
-    char *arg = argv;
+    char *arg = args;
     for (size_t i = 0; i < argc; i++) {
         b.argv[i] = arg;
         arg += strlen(arg) + 1;

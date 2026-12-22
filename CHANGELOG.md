@@ -4,6 +4,7 @@ Changes made in this fork by [jasjudge](https://github.com/jasjudge), compared t
 
 ## Unreleased: ARM64
 
+- The built-in commands (gzip, gunzip, zcat, grep, sort, the checksums and others) are also used when started as `busybox gzip ...`: that form ran the slower busybox code, about 20 times slower for `gzip -d` on the iPhone.
 - Shellix raises its own iOS limit on open files when it starts (to `kern.maxfilesperproc`). All programs share that limit, so one program holding about 2,400 files made `open`, `pipe` and `socket` fail with EMFILE in every other program, including the shell. The change is written to `/proc/ish/log`.
 - New precompiled code, trained on more archive work (xz and gzip at their default and highest levels, busybox `unxz`, `gunzip` and `bunzip2`, and `tar` with `J` and `j`) and on today's Python 3.14.11 and Node 26.15.1 packages (the old images no longer matched them). On the Mac: `xz -d` 21% faster, busybox `gunzip` 45%, Python 8%. Programs installed under several names (bzip2, bunzip2, bzcat) now have their code chosen under every name, but bzip2's still isn't recorded (not found why yet).
 - A stopped job whose shell is gone no longer stays stopped forever: when a process's exit leaves a process group with stopped members and no parent in the session that could continue them, every member gets SIGHUP and then SIGCONT, as POSIX says.
