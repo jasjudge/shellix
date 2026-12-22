@@ -279,6 +279,31 @@ static struct rusage_ group_rusage(struct tgroup *group) {
     return total;
 }
 
+struct rusage_ rusage_get_tgroup(struct tgroup *group) {
+    return group_rusage(group);
+}
+
+static bool thread_is_running(struct task *task) {
+#if __APPLE__
+    if (task->has_cpu_thread) {
+        thread_basic_info_data_t info;
+        mach_msg_type_number_t count = THREAD_BASIC_INFO_COUNT;
+        if (thread_info(pthread_mach_thread_np(task->cpu_thread), THREAD_BASIC_INFO, (thread_info_t) &info, &count) == KERN_SUCCESS)
+            return info.run_state == TH_STATE_RUNNING;
+    }
+#endif
+    return !task->blocking;
+}
+
+bool tgroup_is_running(struct tgroup *group) {
+    struct task *task;
+    list_for_each_entry(&group->threads, task, group_links) {
+        if (task == current || thread_is_running(task))
+            return true;
+    }
+    return false;
+}
+
 struct rusage_ rusage_get_group(void) {
     lock(&pids_lock);
     struct rusage_ rusage = group_rusage(current->group);
@@ -379,6 +404,102 @@ void cpu_limit_stop(struct tgroup *group) {
     if (group->cpu_timer != NULL)
         timer_free(group->cpu_timer);
     group->cpu_timer = NULL;
+    if (group->cpu_itimer != NULL)
+        timer_free(group->cpu_itimer);
+    group->cpu_itimer = NULL;
+}
+
+// ITIMER_VIRTUAL counts user time, ITIMER_PROF user and system time
+static uint64_t itimer_cpu_us(struct tgroup *group, int index) {
+    struct rusage_ used = group_rusage(group);
+    uint64_t us = used.utime.sec * 1000000ull + used.utime.usec;
+    if (index == 1)
+        us += used.stime.sec * 1000000ull + used.stime.usec;
+    return us;
+}
+
+// Like cpu_limit_check: on the timer's thread, which can't wait for pids_lock
+static void cpu_itimer_check(void *data) {
+    struct tgroup *group = data;
+    struct timer *timer = group->cpu_itimer;
+    timer->interval = (struct timespec) {.tv_nsec = 5000000};
+    if (trylock(&pids_lock) != 0)
+        return;
+    for (int index = 0; index < 2; index++) {
+        if (group->cpu_itimer_next_us[index] == 0)
+            continue;
+        uint64_t used = itimer_cpu_us(group, index);
+        if (used < group->cpu_itimer_next_us[index])
+            continue;
+        uint64_t interval = group->cpu_itimer_interval_us[index];
+        if (interval == 0) {
+            group->cpu_itimer_next_us[index] = 0;
+        } else {
+            while (group->cpu_itimer_next_us[index] <= used)
+                group->cpu_itimer_next_us[index] += interval;
+        }
+        struct task *task;
+        list_for_each_entry(&group->threads, task, group_links) {
+            if (!task->exiting && task->sighand != NULL) {
+                send_signal(task, index == 0 ? SIGVTALRM_ : SIGPROF_, (struct siginfo_) {.code = SI_KERNEL_});
+                break;
+            }
+        }
+    }
+    unlock(&pids_lock);
+}
+
+static uint64_t timespec_us(struct timespec t) {
+    return t.tv_sec * 1000000ull + (t.tv_nsec + 999) / 1000;
+}
+static struct timespec us_timespec(uint64_t us) {
+    return (struct timespec) {.tv_sec = us / 1000000, .tv_nsec = us % 1000000 * 1000};
+}
+
+int cpu_itimer_set(struct tgroup *group, int which, struct timer_spec spec, struct timer_spec *old_spec) {
+    int index = which == ITIMER_VIRTUAL_ ? 0 : 1;
+    lock(&pids_lock);
+    uint64_t used = itimer_cpu_us(group, index);
+    if (old_spec != NULL) {
+        uint64_t next = group->cpu_itimer_next_us[index];
+        old_spec->value = us_timespec(next > used ? next - used : (next != 0 ? 1 : 0));
+        old_spec->interval = us_timespec(group->cpu_itimer_interval_us[index]);
+    }
+    uint64_t value = timespec_us(spec.value);
+    group->cpu_itimer_next_us[index] = value == 0 ? 0 : used + value;
+    group->cpu_itimer_interval_us[index] = timespec_us(spec.interval);
+    bool any = group->cpu_itimer_next_us[0] != 0 || group->cpu_itimer_next_us[1] != 0;
+    if (any && group->cpu_itimer == NULL) {
+        struct timer *timer = timer_new(CLOCK_MONOTONIC, cpu_itimer_check, group);
+        if (IS_ERR(timer)) {
+            unlock(&pids_lock);
+            return PTR_ERR(timer);
+        }
+        group->cpu_itimer = timer;
+    }
+    if (group->cpu_itimer != NULL) {
+        // checked every 5ms while one is set
+        struct timer_spec check = {};
+        if (any)
+            check.value.tv_nsec = check.interval.tv_nsec = 5000000;
+        timer_set(group->cpu_itimer, check, NULL);
+    }
+    unlock(&pids_lock);
+    return 0;
+}
+
+struct timer_spec cpu_itimer_get(struct tgroup *group, int which) {
+    int index = which == ITIMER_VIRTUAL_ ? 0 : 1;
+    struct timer_spec spec = {};
+    lock(&pids_lock);
+    uint64_t next = group->cpu_itimer_next_us[index];
+    if (next != 0) {
+        uint64_t used = itimer_cpu_us(group, index);
+        spec.value = us_timespec(next > used ? next - used : 1);
+        spec.interval = us_timespec(group->cpu_itimer_interval_us[index]);
+    }
+    unlock(&pids_lock);
+    return spec;
 }
 
 ssize_t fsize_limit(off_t_ offset, size_t size) {
@@ -510,15 +631,23 @@ int_t sys_sched_getparam(pid_t_ UNUSED(pid), addr_t param_addr) {
 int_t sys_sched_getscheduler(pid_t_ UNUSED(pid)) {
     return SCHED_OTHER_;
 }
+// iOS decides how the CPU is shared, so every policy is accepted and runs like
+// SCHED_OTHER. The real-time ones need root, like on Linux.
 int_t sys_sched_setscheduler(pid_t_ UNUSED(pid), int_t policy, addr_t param_addr) {
-    if (policy != SCHED_OTHER_)
-        return _EINVAL;
+    policy &= ~0x40000000; // SCHED_RESET_ON_FORK
     int_t sched_priority;
     if (user_get(param_addr, sched_priority))
         return _EFAULT;
-    if (sched_priority != 0)
-        return _EINVAL;
-    return 0;
+    switch (policy) {
+        case 0: case 3: case 5: // OTHER, BATCH, IDLE
+            return sched_priority == 0 ? 0 : _EINVAL;
+        case 1: case 2: // FIFO, RR
+            if (sched_priority < 1 || sched_priority > 99)
+                return _EINVAL;
+            return current->euid == 0 ? 0 : _EPERM;
+        default:
+            return _EINVAL;
+    }
 }
 
 // The same ranges as Linux: 1 to 99 for SCHED_FIFO and SCHED_RR, and 0 for

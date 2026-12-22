@@ -844,6 +844,105 @@ static void test_rusage(void) {
     memset(&usage, 0xff, sizeof(usage));
     check(getrusage(RUSAGE_SELF, &usage) == 0 && usage.ru_minflt >= 0 && usage.ru_minflt < 100000000 &&
             usage.ru_nsignals == 0 && usage.ru_nivcsw >= 0, "all the numbers are set");
+
+    // The CPU time of a grandchild reaches the top: through the middle
+    // process's children time, like `time timeout 10 prog` or `sh -c 'prog; true'`.
+    pid_t middle = fork();
+    if (middle == 0) {
+        pid_t grandchild = fork();
+        if (grandchild == 0) {
+            struct timespec start, now;
+            clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &start);
+            do {
+                clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &now);
+            } while ((now.tv_sec - start.tv_sec) * 1000 + (now.tv_nsec - start.tv_nsec) / 1000000 < 300);
+            _exit(0);
+        }
+        waitpid(grandchild, NULL, 0);
+        _exit(0);
+    }
+    struct rusage child_usage, children;
+    int status;
+    check(wait4(middle, &status, 0, &child_usage) == middle, "wait4");
+    getrusage(RUSAGE_CHILDREN, &children);
+    double from_wait4 = child_usage.ru_utime.tv_sec + child_usage.ru_stime.tv_sec +
+            (child_usage.ru_utime.tv_usec + child_usage.ru_stime.tv_usec) / 1e6;
+    double from_children = children.ru_utime.tv_sec + children.ru_stime.tv_sec +
+            (children.ru_utime.tv_usec + children.ru_stime.tv_usec) / 1e6;
+    check(from_wait4 >= 0.2, "wait4 counts the time of grandchildren");
+    check(from_children >= 0.2, "RUSAGE_CHILDREN counts the time of grandchildren");
+}
+
+// ---------------------------------------------------------------------------
+// Socket options that sshd and servers ask about. SO_BINDTODEVICE and
+// SO_ACCEPTCONN failed with EINVAL, SO_PROTOCOL was 0, and a socketpair's
+// SO_PEERCRED had pid 0.
+// ---------------------------------------------------------------------------
+static void test_sockopts(void) {
+    section("socket options");
+    int s = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in addr = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    bind(s, (struct sockaddr *) &addr, sizeof(addr));
+    int v = -1; socklen_t len = sizeof(v);
+    check(getsockopt(s, SOL_SOCKET, SO_ACCEPTCONN, &v, &len) == 0 && v == 0, "SO_ACCEPTCONN before listen");
+    listen(s, 1);
+    v = -1; len = sizeof(v);
+    check(getsockopt(s, SOL_SOCKET, SO_ACCEPTCONN, &v, &len) == 0 && v == 1, "SO_ACCEPTCONN after listen");
+    v = -1; len = sizeof(v);
+    check(getsockopt(s, SOL_SOCKET, SO_PROTOCOL, &v, &len) == 0 && v == IPPROTO_TCP, "SO_PROTOCOL is TCP");
+    char dev[16]; len = sizeof(dev);
+    check(getsockopt(s, SOL_SOCKET, SO_BINDTODEVICE, dev, &len) == 0 && len == 0, "SO_BINDTODEVICE is empty");
+    close(s);
+    s = socket(AF_INET, SOCK_DGRAM, 0);
+    v = -1; len = sizeof(v);
+    check(getsockopt(s, SOL_SOCKET, SO_PROTOCOL, &v, &len) == 0 && v == IPPROTO_UDP, "SO_PROTOCOL is UDP");
+    close(s);
+    int pair[2];
+    socketpair(AF_UNIX, SOCK_STREAM, 0, pair);
+    struct ucred cred = {0}; len = sizeof(cred);
+    check(getsockopt(pair[0], SOL_SOCKET, SO_PEERCRED, &cred, &len) == 0 && cred.pid == getpid() &&
+            cred.uid == geteuid(), "socketpair SO_PEERCRED");
+    close(pair[0]); close(pair[1]);
+}
+
+// ---------------------------------------------------------------------------
+// After a stop and continue (Ctrl-Z, then fg), a waiting system call carries on
+// instead of failing with EINTR, and a sleep lasts as long as it was asked.
+// ---------------------------------------------------------------------------
+static double mono_now(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec + t.tv_nsec / 1e9;
+}
+static void test_stop_continue(void) {
+    section("stop and continue");
+    const char *names[] = {"read carries on", "nanosleep sleeps the whole time", "poll carries on"};
+    for (int which = 0; which < 3; which++) {
+        int p[2];
+        pipe(p);
+        pid_t me = getpid();
+        pid_t helper = fork();
+        if (helper == 0) {
+            usleep(200000); kill(me, SIGSTOP); usleep(200000); kill(me, SIGCONT);
+            usleep(400000); write(p[1], "x", 1); _exit(0);
+        }
+        double t0 = mono_now();
+        long r;
+        char c;
+        if (which == 0) {
+            r = read(p[0], &c, 1);
+        } else if (which == 1) {
+            struct timespec ts = {1, 0};
+            r = nanosleep(&ts, NULL);
+        } else {
+            struct pollfd q = {p[0], POLLIN, 0};
+            r = poll(&q, 1, 1500);
+        }
+        double took = mono_now() - t0;
+        waitpid(helper, NULL, 0);
+        close(p[0]); close(p[1]);
+        check(r >= 0 && took >= 0.75, names[which]);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1624,6 +1723,8 @@ int main(int argc, char **argv) {
     test_append_pwrite();
     test_proc_poll();
     test_rusage();
+    test_sockopts();
+    test_stop_continue();
     test_hidden_files(dir);
     test_seqpacket_close();
     test_create_rename(dir);

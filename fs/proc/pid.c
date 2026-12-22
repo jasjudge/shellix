@@ -11,6 +11,8 @@
 #include "kernel/fs.h"
 #include "kernel/vdso.h"
 #include "util/sync.h"
+#include "util/timer.h"
+#include "platform/platform.h"
 
 static void proc_pid_getname(struct proc_entry *entry, char *buf) {
     sprintf(buf, "%d", entry->pid);
@@ -30,20 +32,41 @@ static void proc_put_task(struct task *UNUSED(task)) {
     unlock(&pids_lock);
 }
 
+static void count_pages(struct task *task, unsigned long *total, unsigned long *resident, unsigned long *shared);
+
+// Clock ticks (USER_HZ, 100 a second), what /proc uses for times
+static unsigned long timeval_ticks(struct timeval_ t) {
+    return (unsigned long) t.sec * 100 + t.usec / 10000;
+}
+
+// R, S, T or Z, as in /proc/<pid>/stat. Must hold pids_lock.
+static char task_state(struct task *task) {
+    if (task->zombie)
+        return 'Z';
+    if (task->ptrace.stopped)
+        return 't';
+    if (task->group->stopped)
+        return 'T';
+    return tgroup_is_running(task->group) ? 'R' : 'S';
+}
+
 static int proc_pid_stat_show(struct proc_entry *entry, struct proc_data *buf) {
     struct task *task = proc_get_task(entry);
     if (task == NULL)
         return _ESRCH;
+    // these take the locks they need, so before the ones below
+    char state = task_state(task);
+    struct rusage_ rusage = rusage_get_tgroup(task->group);
     lock(&task->general_lock);
+    unsigned long total_pages, resident_pages, shared_pages;
+    count_pages(task, &total_pages, &resident_pages, &shared_pages);
     lock(&task->group->lock);
     lock(&task->sighand->lock);
+    struct rusage_ children = task->group->children_rusage;
 
     proc_printf(buf, "%d ", task->pid);
     proc_printf(buf, "(%.16s) ", task->comm);
-    proc_printf(buf, "%c ",
-            task->zombie ? 'Z' :
-            task->group->stopped ? 'T' :
-            'R'); // I have no visibility into sleep state at the moment
+    proc_printf(buf, "%c ", state);
     proc_printf(buf, "%d ", task->parent ? task->parent->pid : 0);
     proc_printf(buf, "%d ", task->group->pgid);
     proc_printf(buf, "%d ", task->group->sid);
@@ -58,22 +81,26 @@ static int proc_pid_stat_show(struct proc_entry *entry, struct proc_data *buf) {
     proc_printf(buf, "%lu ", 0l); // major faults
     proc_printf(buf, "%lu ", 0l); // children major faults
 
-    // values that would be returned from getrusage
-    // finding these for a given process isn't too easy
-    proc_printf(buf, "%lu ", 0l); // user time
-    proc_printf(buf, "%lu ", 0l); // system time
-    proc_printf(buf, "%ld ", 0l); // children user time
-    proc_printf(buf, "%ld ", 0l); // children system time
+    proc_printf(buf, "%lu ", timeval_ticks(rusage.utime)); // user time
+    proc_printf(buf, "%lu ", timeval_ticks(rusage.stime)); // system time
+    proc_printf(buf, "%ld ", (long) timeval_ticks(children.utime)); // children user time
+    proc_printf(buf, "%ld ", (long) timeval_ticks(children.stime)); // children system time
 
     proc_printf(buf, "%ld ", 20l + task->nice); // priority
     proc_printf(buf, "%ld ", (long) task->nice);
     proc_printf(buf, "%ld ", list_size(&task->group->threads));
     proc_printf(buf, "%ld ", 0l); // itimer value (deprecated, always 0)
-    proc_printf(buf, "%lld ", 0ll); // jiffies on process start
+    // ticks after boot when the process started, on the same clock as /proc/uptime
+    struct uptime_info uptime = get_uptime();
+    struct timespec now = timespec_now(CLOCK_REALTIME);
+    long long boot_sec = (long long) now.tv_sec - (long long) uptime.uptime_ticks;
+    long long start_ticks = ((long long) task->group->start_time.tv_sec - boot_sec) * 100 +
+        task->group->start_time.tv_nsec / 10000000;
+    proc_printf(buf, "%lld ", start_ticks < 0 ? 0ll : start_ticks);
 
-    proc_printf(buf, "%lu ", 0l); // vsize
-    proc_printf(buf, "%ld ", 0l); // rss
-    proc_printf(buf, "%lu ", 0l); // rss limit
+    proc_printf(buf, "%lu ", total_pages * PAGE_SIZE); // vsize, in bytes
+    proc_printf(buf, "%ld ", (long) resident_pages); // rss, in pages
+    proc_printf(buf, "%lu ", (unsigned long) RLIM_INFINITY_); // rss limit
 
     // bunch of shit that can only be accessed by a debugger
     proc_printf(buf, "%lu ", 0l); // startcode
@@ -234,11 +261,13 @@ static int proc_pid_status_show(struct proc_entry *entry, struct proc_data *buf)
     proc_printf(buf, "Name:\t%.16s\n", task->comm);
     if (task->fs != NULL)
         proc_printf(buf, "Umask:\t%04o\n", task->fs->umask);
-    proc_printf(buf, "State:\t%s\n",
-            task->zombie ? "Z (zombie)" :
-            task->ptrace.stopped ? "t (tracing stop)" :
-            task->group->stopped ? "T (stopped)" :
-            "R (running)"); // same as in stat
+    switch (task_state(task)) { // same as in stat
+        case 'Z': proc_printf(buf, "State:\tZ (zombie)\n"); break;
+        case 't': proc_printf(buf, "State:\tt (tracing stop)\n"); break;
+        case 'T': proc_printf(buf, "State:\tT (stopped)\n"); break;
+        case 'S': proc_printf(buf, "State:\tS (sleeping)\n"); break;
+        default: proc_printf(buf, "State:\tR (running)\n"); break;
+    }
     proc_printf(buf, "Tgid:\t%d\nNgid:\t0\nPid:\t%d\n", task->tgid, task->pid);
     proc_printf(buf, "PPid:\t%d\n", task->parent ? task->parent->tgid : 0);
     proc_printf(buf, "TracerPid:\t%d\n", task->ptrace.tracer ? task->ptrace.tracer->tgid : 0);
@@ -420,7 +449,7 @@ void proc_maps_dump(struct task *task, struct proc_data *buf) {
             struct pt_entry *pt = mem_pt(mem, page);
             if (pt == NULL)
                 break;
-            if ((pt->flags & P_RWX) != (start_pt->flags & P_RWX))
+            if ((pt->flags & (P_RWX | P_SHARED)) != (start_pt->flags & (P_RWX | P_SHARED)))
                 break;
             // region continues if data is the same or both are anonymous
             if (!(pt->data == data || (pt->flags & P_ANONYMOUS && start_pt->flags & P_ANONYMOUS)))
@@ -431,8 +460,12 @@ void proc_maps_dump(struct task *task, struct proc_data *buf) {
 
         // output info
         char path[MAX_PATH] = "";
+        addr_t start_addr = (addr_t) start << PAGE_BITS;
         if (start_pt->flags & P_GROWSDOWN) {
             strcpy(path, "[stack]");
+        } else if (task->mm != NULL && task->mm->brk > task->mm->start_brk &&
+                start_addr >= task->mm->start_brk && start_addr < task->mm->brk) {
+            strcpy(path, "[heap]");
         } else if (data->name != NULL) {
             strcpy(path, data->name);
         } else if (data->fd != NULL) {
@@ -441,10 +474,11 @@ void proc_maps_dump(struct task *task, struct proc_data *buf) {
         proc_printf(buf, "%012llx-%012llx %c%c%c%c %08lx 00:00 %-10d %s\n",
                 (unsigned long long)(start << PAGE_BITS),
                 (unsigned long long)(end << PAGE_BITS),
-                start_pt->flags & P_READ ? 'r' : '-',
+                // memory that can be written can be read too
+                start_pt->flags & (P_READ | P_WRITE) ? 'r' : '-',
                 start_pt->flags & P_WRITE ? 'w' : '-',
                 start_pt->flags & P_EXEC ? 'x' : '-',
-                start_pt->flags & P_SHARED ? '-' : 'p',
+                start_pt->flags & P_SHARED ? 's' : 'p',
                 (unsigned long) data->file_offset, // offset
                 0, // inode
                 path);

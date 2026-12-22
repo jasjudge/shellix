@@ -81,6 +81,7 @@ int_t sys_timerfd_gettime(fd_t f, addr_t curr_value_addr);
 sqword_t sys_times(addr_t tbuf);
 dword_t sys_nanosleep(addr_t req, addr_t rem);
 dword_t sys_clock_nanosleep(dword_t clock, dword_t flags, addr_t req, addr_t rem);
+dword_t sys_restart_syscall(void);
 dword_t sys_gettimeofday(addr_t tv, addr_t tz);
 dword_t sys_settimeofday(addr_t tv, addr_t tz);
 

@@ -50,6 +50,7 @@ struct fd {
         } epollfd;
         struct {
             uint64_t val;
+            bool semaphore; // EFD_SEMAPHORE: each read takes 1
         } eventfd;
         struct {
             _Atomic uint64_t mask;
@@ -105,6 +106,7 @@ struct fd {
             // pending_connects, and the number that accept() finds it by.
             // Locked by peer_lock.
             uint64_t unix_connect_id; // 0 = not waiting to be accepted
+            bool listening; // listen() was called, for SO_ACCEPTCONN
             struct list unix_pending;
             // Queue of struct scm for sending file descriptors
             // locked by fd->lock

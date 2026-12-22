@@ -4,6 +4,7 @@
 #include "fs/fd.h"
 #include "fs/poll.h"
 #include "kernel/calls.h"
+#include "util/timer.h"
 
 static int user_read_or_zero(addr_t addr, void *data, size_t size) {
     if (addr == 0)
@@ -20,18 +21,28 @@ struct select_context {
     char *readfds;
     char *writefds;
     char *exceptfds;
+    // what was asked for: an error must not mark an fd that was only asked
+    // about reading as writable too
+    char *want_read;
+    char *want_write;
+    char *want_except;
 };
 static int select_event_callback(void *context, int types, union poll_fd_info info) {
     struct select_context *c = context;
-    if (types & SELECT_READ)
+    int res = 0;
+    if (types & SELECT_READ && bit_test(info.fd, c->want_read)) {
         bit_set(info.fd, c->readfds);
-    if (types & SELECT_WRITE)
+        res = 1;
+    }
+    if (types & SELECT_WRITE && bit_test(info.fd, c->want_write)) {
         bit_set(info.fd, c->writefds);
-    if (types & SELECT_EX)
+        res = 1;
+    }
+    if (types & SELECT_EX && bit_test(info.fd, c->want_except)) {
         bit_set(info.fd, c->exceptfds);
-    if (!(types & (SELECT_READ | SELECT_WRITE | SELECT_EX)))
-        return 0;
-    return 1;
+        res = 1;
+    }
+    return res;
 }
 
 static dword_t select_common(fd_t nfds, addr_t readfds_addr, addr_t writefds_addr, addr_t exceptfds_addr, struct timespec *timeout_addr, const char *name) {
@@ -78,11 +89,22 @@ static dword_t select_common(fd_t nfds, addr_t readfds_addr, addr_t writefds_add
     }
     STRACE("...\n");
 
+    char want_read[fdset_size], want_write[fdset_size], want_except[fdset_size];
+    memcpy(want_read, readfds, fdset_size);
+    memcpy(want_write, writefds, fdset_size);
+    memcpy(want_except, exceptfds, fdset_size);
     memset(readfds, 0, fdset_size);
     memset(writefds, 0, fdset_size);
     memset(exceptfds, 0, fdset_size);
-    struct select_context context = {readfds, writefds, exceptfds};
+    struct select_context context = {readfds, writefds, exceptfds, want_read, want_write, want_except};
     int err = poll_wait(poll, select_event_callback, &context, timeout_addr);
+    // Like Linux, select returns the number of bits set in all three sets,
+    // so an fd that's ready for reading and writing counts twice.
+    if (err > 0) {
+        err = 0;
+        for (fd_t i = 0; i < nfds; i++)
+            err += bit_test(i, readfds) + bit_test(i, writefds) + bit_test(i, exceptfds);
+    }
     STRACE("%d end %s ", current->pid, name);
     for (fd_t i = 0; i < nfds; i++) {
         if (bit_test(i, readfds) || bit_test(i, writefds) || bit_test(i, exceptfds)) {
@@ -138,8 +160,9 @@ static int poll_event_callback(void *context, int types, union poll_fd_info info
     }
     return res;
 }
-dword_t sys_poll(addr_t fds, dword_t nfds, int_t timeout) {
-    STRACE("poll(0x%x, %d, %d)", fds, nfds, timeout);
+// timeout NULL waits forever
+static dword_t poll_common(addr_t fds, dword_t nfds, struct timespec *timeout) {
+    STRACE("poll(0x%x, %d, %ld.%09ld)", fds, nfds, timeout ? (long) timeout->tv_sec : -1L, timeout ? (long) timeout->tv_nsec : 0L);
     struct pollfd_ polls[nfds];
     if (fds != 0 || nfds != 0)
         if (user_read(fds, polls, sizeof(struct pollfd_) * nfds))
@@ -191,12 +214,7 @@ dword_t sys_poll(addr_t fds, dword_t nfds, int_t timeout) {
             polls[i].revents = POLL_NVAL;
     }
     struct poll_context context = {polls, files, nfds};
-    struct timespec timeout_ts;
-    if (timeout >= 0) {
-        timeout_ts.tv_sec = timeout / 1000;
-        timeout_ts.tv_nsec = (timeout % 1000) * 1000000;
-    }
-    int res = poll_wait(poll, poll_event_callback, &context, timeout < 0 ? NULL : &timeout_ts);
+    int res = poll_wait(poll, poll_event_callback, &context, timeout);
     poll_destroy(poll);
     for (unsigned i = 0; i < nfds; i++) {
         if (files[i] != NULL)
@@ -212,6 +230,24 @@ dword_t sys_poll(addr_t fds, dword_t nfds, int_t timeout) {
         if (user_write(fds, polls, sizeof(struct pollfd_) * nfds))
             return _EFAULT;
     return res;
+}
+
+dword_t sys_poll(addr_t fds, dword_t nfds, int_t timeout) {
+    struct timespec timeout_ts;
+    if (timeout >= 0) {
+        timeout_ts.tv_sec = timeout / 1000;
+        timeout_ts.tv_nsec = (timeout % 1000) * 1000000;
+    }
+    return poll_common(fds, nfds, timeout < 0 ? NULL : &timeout_ts);
+}
+
+static void write_remaining(addr_t timeout_addr, struct timespec timeout, struct timespec start) {
+    struct timespec elapsed = timespec_subtract(timespec_now(CLOCK_MONOTONIC), start);
+    struct timespec left = timespec_subtract(timeout, elapsed);
+    if (left.tv_sec < 0)
+        left = (struct timespec) {0, 0};
+    struct timespec_ left_ = {.sec = left.tv_sec, .nsec = left.tv_nsec};
+    (void) user_put(timeout_addr, left_);
 }
 
 dword_t sys_pselect(fd_t nfds, addr_t readfds_addr, addr_t writefds_addr, addr_t exceptfds_addr, addr_t timeout_addr, addr_t sigmask_addr) {
@@ -245,16 +281,24 @@ dword_t sys_pselect(fd_t nfds, addr_t readfds_addr, addr_t writefds_addr, addr_t
             return err;
         sigmask_set_temp(mask);
     }
-    return select_common(nfds, readfds_addr, writefds_addr, exceptfds_addr, timeout_ts_addr, "pselect");
+    struct timespec start = timespec_now(CLOCK_MONOTONIC);
+    dword_t res = select_common(nfds, readfds_addr, writefds_addr, exceptfds_addr, timeout_ts_addr, "pselect");
+    if ((int) res == _EINTR && timeout_addr != 0)
+        write_remaining(timeout_addr, timeout_ts, start);
+    return res;
 }
 
 dword_t sys_ppoll(addr_t fds, dword_t nfds, addr_t timeout_addr, addr_t sigmask_addr, dword_t sigsetsize) {
-    int timeout = -1;
+    struct timespec timeout_ts;
+    struct timespec *timeout_ts_addr = NULL;
     if (timeout_addr != 0) {
         struct timespec_ timeout_timespec;
         if (user_get(timeout_addr, timeout_timespec))
             return _EFAULT;
-        timeout = timeout_timespec.sec * 1000 + timeout_timespec.nsec / 1000000;
+        if (timeout_timespec.sec < 0 || timeout_timespec.nsec < 0 || timeout_timespec.nsec >= 1000000000)
+            return _EINVAL;
+        timeout_ts = convert_timespec(timeout_timespec);
+        timeout_ts_addr = &timeout_ts;
     }
 
     sigset_t_ mask;
@@ -265,5 +309,11 @@ dword_t sys_ppoll(addr_t fds, dword_t nfds, addr_t timeout_addr, addr_t sigmask_
         sigmask_set_temp(mask);
     }
 
-    return sys_poll(fds, nfds, timeout);
+    struct timespec start = timespec_now(CLOCK_MONOTONIC);
+    dword_t res = poll_common(fds, nfds, timeout_ts_addr);
+    // Like Linux, the time left goes back into the timeout, so a call that's
+    // restarted after a stop (or by the program) waits only for the rest
+    if ((int) res == _EINTR && timeout_addr != 0)
+        write_remaining(timeout_addr, timeout_ts, start);
+    return res;
 }

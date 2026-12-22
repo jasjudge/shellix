@@ -211,6 +211,7 @@ static inline int sock_flags_from_real(int real) {
 #define SO_PEERCRED_ 17
 #define SO_BINDTODEVICE_ 25
 #define SO_TIMESTAMP_ 29
+#define SO_ACCEPTCONN_ 30
 #define SO_PROTOCOL_ 38
 #define SO_DOMAIN_ 39
 #define SO_RCVTIMEO_ 66
@@ -246,8 +247,11 @@ static inline int sock_opt_to_real(int fake, int level) {
             case SO_SNDBUF_: return SO_SNDBUF;
             case SO_RCVBUF_: return SO_RCVBUF;
             case SO_TIMESTAMP_: return SO_TIMESTAMP;
-            case SO_RCVTIMEO_: return SO_RCVTIMEO;
-            case SO_SNDTIMEO_: return SO_SNDTIMEO;
+            // 20 and 21 are the numbers a 64-bit libc uses (SO_RCVTIMEO_OLD),
+            // 66 and 67 the 64-bit-time ones. Both take the same struct on
+            // 64-bit, which Darwin's struct timeval matches well enough.
+            case 20: case SO_RCVTIMEO_: return SO_RCVTIMEO;
+            case 21: case SO_SNDTIMEO_: return SO_SNDTIMEO;
             case SO_REUSEPORT_: return SO_REUSEPORT;
         } break;
         case IPPROTO_TCP: switch (fake) {

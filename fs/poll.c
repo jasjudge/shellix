@@ -421,6 +421,38 @@ int poll_wait(struct poll *poll_, poll_callback_t callback, void *context, struc
     bool woke = false;
     struct real_poll_event last_events[4];
     int last_n = 0;
+
+    // An edge-triggered fd reported by the guest scan of an earlier wait left
+    // its host event (EV_CLEAR) queued: that wait returned before reaching the
+    // host. Picked up by this wait, the stale event would clear
+    // triggered_types and report the same data again (epoll ET: one write,
+    // two reports). Take queued host events now, before the scan: any edge
+    // they carry is already visible to the scan, and newer ones still reach
+    // the host wait below.
+    bool has_edge = false;
+    {
+        struct poll_fd *poll_fd;
+        list_for_each_entry(&poll_->poll_fds, poll_fd, fds) {
+            if (poll_fd->types & POLL_EDGETRIGGERED && poll_fd_is_real(poll_fd)) {
+                has_edge = true;
+                break;
+            }
+        }
+    }
+    while (has_edge) {
+        struct real_poll_event e[16];
+        struct timespec zero = {0, 0};
+        int n = real_poll_wait(&poll_->real, e, sizeof(e)/sizeof(e[0]), &zero);
+        for (int i = 0; i < n; i++) {
+            struct poll_fd *triggered_poll_fd = rpe_data(&e[i]);
+            if (triggered_poll_fd != NULL && triggered_poll_fd->poll != NULL &&
+                    triggered_poll_fd->types & POLL_EDGETRIGGERED)
+                triggered_poll_fd->triggered_types &= ~rpe_events(&e[i]);
+        }
+        if (n < (int) (sizeof(e)/sizeof(e[0])))
+            break;
+    }
+
     while (true) {
         // check if any fds are ready
         struct poll_fd *poll_fd, *tmp;

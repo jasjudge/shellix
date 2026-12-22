@@ -175,14 +175,21 @@ static struct tgroup *tgroup_copy(struct tgroup *old_group) {
     }
     group->itimer = NULL;
     group->cpu_timer = NULL;
+    // interval timers aren't inherited by fork
+    group->cpu_itimer = NULL;
+    group->cpu_itimer_next_us[0] = group->cpu_itimer_next_us[1] = 0;
+    group->cpu_itimer_interval_us[0] = group->cpu_itimer_interval_us[1] = 0;
     group->cpu_warned = 0;
     // POSIX timers are not inherited across fork
     for (int i = 0; i < TIMERS_MAX; i++) {
         group->posix_timers[i] = (struct posix_timer) {};
     }
     group->doing_group_exit = false;
+    // a new process hasn't been stopped or continued, whatever its parent went through
+    group->stopped = group->continued = group->tell_continued = false;
     group->rusage = (struct rusage_) {}; // of threads that exited, which were the parent's
     group->children_rusage = (struct rusage_) {};
+    clock_gettime(CLOCK_REALTIME, &group->start_time);
     cond_init(&group->child_exit);
     cond_init(&group->stopped_cond);
     lock_init(&group->lock);

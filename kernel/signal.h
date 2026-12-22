@@ -19,6 +19,7 @@ typedef qword_t sigset_t_;
 #define SA_RESETHAND_ 0x80000000
 
 #define SA_NOCLDSTOP_ 1
+#define SA_NOCLDWAIT_ 2
 struct sigaction_ {
     addr_t handler;
     dword_t flags;

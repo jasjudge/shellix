@@ -151,9 +151,17 @@ int_t sys_setitimer(int_t which, addr_t new_val_addr, addr_t old_val_addr) {
     struct timer_spec old_spec;
 
     struct tgroup *group = current->group;
-    lock(&group->lock);
-    int err = itimer_set(group, which, spec, &old_spec);
-    unlock(&group->lock);
+    int err;
+    if (which == ITIMER_VIRTUAL_ || which == ITIMER_PROF_) {
+        if (spec.value.tv_nsec < 0 || spec.value.tv_nsec >= 1000000000 ||
+                spec.interval.tv_nsec < 0 || spec.interval.tv_nsec >= 1000000000)
+            return _EINVAL;
+        err = cpu_itimer_set(group, which, spec, &old_spec);
+    } else {
+        lock(&group->lock);
+        err = itimer_set(group, which, spec, &old_spec);
+        unlock(&group->lock);
+    }
     if (err < 0)
         return err;
 
@@ -176,11 +184,14 @@ int_t sys_getitimer(int_t which, addr_t val_addr) {
         return _EINVAL;
     struct timer_spec spec = {};
     struct tgroup *group = current->group;
-    lock(&group->lock);
-    // Only this one can be set
-    if (which == ITIMER_REAL_ && group->itimer != NULL)
-        spec = timer_get(group->itimer);
-    unlock(&group->lock);
+    if (which != ITIMER_REAL_) {
+        spec = cpu_itimer_get(group, which);
+    } else {
+        lock(&group->lock);
+        if (group->itimer != NULL)
+            spec = timer_get(group->itimer);
+        unlock(&group->lock);
+    }
     struct itimerval_ val;
     val.interval.sec = spec.interval.tv_sec;
     val.interval.usec = spec.interval.tv_nsec / 1000;
@@ -270,7 +281,7 @@ uint_t sys_alarm(uint_t seconds) {
 // is specified to have. `rem` matters: sleep(1) and friends resume with the
 // remainder, so an interrupted sleep that reports a wrong remainder either
 // returns early or loops forever.
-static dword_t nanosleep_interruptible(struct timespec *req, addr_t rem_addr) {
+static dword_t nanosleep_interruptible(struct timespec *req, addr_t rem_addr, bool relative) {
     struct timespec start;
     if (clock_gettime(CLOCK_MONOTONIC, &start) < 0)
         return errno_map();
@@ -338,7 +349,31 @@ static dword_t nanosleep_interruptible(struct timespec *req, addr_t rem_addr) {
     }
     if (rem_addr != 0 && user_put(rem_addr, rem_ts))
         return _EFAULT;
+    // if no handler runs, the sleep goes on for what's left (restart_syscall)
+    if (err == _EINTR && relative && left_ns > 0) {
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        long long deadline = (long long) now.tv_sec * 1000000000LL + now.tv_nsec + left_ns;
+        current->restart_deadline.tv_sec = deadline / 1000000000LL;
+        current->restart_deadline.tv_nsec = deadline % 1000000000LL;
+        current->restart_sleep = true;
+    }
     return err == _EINTR ? _EINTR : 0;
+}
+
+dword_t sys_restart_syscall(void) {
+    STRACE("restart_syscall()");
+    if (!current->restart_sleep)
+        return _EINTR;
+    current->restart_sleep = false;
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    long long left_ns = (long long) (current->restart_deadline.tv_sec - now.tv_sec) * 1000000000LL +
+        (current->restart_deadline.tv_nsec - now.tv_nsec);
+    if (left_ns <= 0)
+        return 0;
+    struct timespec left = {.tv_sec = left_ns / 1000000000LL, .tv_nsec = left_ns % 1000000000LL};
+    return nanosleep_interruptible(&left, 0, true);
 }
 
 dword_t sys_nanosleep(addr_t req_addr, addr_t rem_addr) {
@@ -366,7 +401,7 @@ dword_t sys_nanosleep(addr_t req_addr, addr_t rem_addr) {
     req.tv_sec = req_ts.sec;
     req.tv_nsec = req_ts.nsec;
     // [T-shellix-nanosleep-uninterruptible] interruptible; see the helper above.
-    return nanosleep_interruptible(&req, rem_addr);
+    return nanosleep_interruptible(&req, rem_addr, true);
 }
 
 dword_t sys_clock_nanosleep(dword_t clock, dword_t flags, addr_t req_addr, addr_t rem_addr) {
@@ -402,7 +437,7 @@ dword_t sys_clock_nanosleep(dword_t clock, dword_t flags, addr_t req_addr, addr_
     // [T-shellix-nanosleep-uninterruptible] interruptible; see the helper above.
     // POSIX: with TIMER_ABSTIME the remainder is NOT written back (the caller
     // already knows the absolute deadline), so pass 0 to suppress it.
-    return nanosleep_interruptible(&req, (flags & TIMER_ABSTIME_) ? 0 : rem_addr);
+    return nanosleep_interruptible(&req, (flags & TIMER_ABSTIME_) ? 0 : rem_addr, !(flags & TIMER_ABSTIME_));
 }
 
 sqword_t sys_times(addr_t tbuf) {

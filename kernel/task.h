@@ -117,6 +117,15 @@ struct task {
                                  // equals this, so a stale syscall_restartable
                                  // flag can't corrupt PC on a later interrupt.
     bool syscall_restartable; // this syscall returned EINTR and may restart
+    // Any system call that returned EINTR, fast path included. If no handler
+    // runs for the signals that interrupted it (a stop and continue, say), it
+    // continues as if nothing happened, like on Linux.
+    bool syscall_interrupted;
+    bool signal_handler_ran; // receive_signals set up a handler's frame
+    // An interrupted relative sleep: restart_syscall sleeps until this
+    // CLOCK_MONOTONIC time instead of starting the full time again.
+    bool restart_sleep;
+    struct timespec restart_deadline;
 
     // locked by pids_lock
     dword_t exit_code;
@@ -219,6 +228,12 @@ struct tgroup {
 
     struct rlimit_ limits[RLIMIT_NLIMITS_];
     struct timer *cpu_timer; // enforces RLIMIT_CPU, locked by pids_lock
+    // ITIMER_VIRTUAL and ITIMER_PROF, in microseconds of the process's CPU
+    // time (user only, and user + system): when each fires next (0 = off) and
+    // how often after that. Locked by pids_lock.
+    struct timer *cpu_itimer;
+    uint64_t cpu_itimer_next_us[2];
+    uint64_t cpu_itimer_interval_us[2];
     rlim_t_ cpu_warned; // seconds that SIGXCPU was sent at
     int oom_score_adj; // only there to be read back, iOS decides itself
 
@@ -236,6 +251,7 @@ struct tgroup {
     dword_t group_exit_code;
 
     struct rusage_ children_rusage;
+    struct timespec start_time; // CLOCK_REALTIME when the process was made, for /proc/<pid>/stat
     cond_t child_exit;
 
     dword_t personality;

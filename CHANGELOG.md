@@ -4,6 +4,24 @@ Changes made in this fork by [jasjudge](https://github.com/jasjudge), compared t
 
 ## Unreleased: ARM64
 
+- `fsync` and `fdatasync` make iOS keep the order of writes (`F_BARRIERFSYNC`), so a crash of iOS or a power loss can't leave a database or a git repository broken. Before, the data was only handed to the drive. It costs well under a millisecond.
+- SHA-1, SHA-256 and SHA-512 checksums are about 8 to 10 times faster in programs that use OpenSSL, such as `openssl`, Python's `hashlib`, `curl` and `apk`. Programs are now told that the processor has its SHA and CRC32 instructions (`AT_HWCAP` and `/proc/cpuinfo`), which Shellix already ran at full speed, so they stopped using slower plain code.
+- `/proc/<pid>/maps` shows `s` for shared memory and `p` for private memory, memory that can be written as readable, and a `[heap]` line, like Linux. Programs that read it, like `gdb` and `pmap`, choked on the old format.
+- `chrt` and `sched_setscheduler` accept `SCHED_BATCH`, `SCHED_IDLE`, and `SCHED_FIFO` and `SCHED_RR` for root. They all run like normal programs, because iOS decides how the CPU is shared.
+- Ctrl-Z and then `fg` don't break the program anymore. A program that was waiting, like `cat` reading what's typed, failed with "Interrupted system call" when it was continued. Now it goes on waiting, like on Linux, and a `sleep` lasts as long as it was asked to.
+- `ps` and `top` show whether a program is running or sleeping, how much CPU time it used, when it started and how much memory it uses. Every program showed as running, with no CPU time and no memory.
+- CPU time that a program's children used is counted when the program ends, so `time` shows it for commands that start others, like `time timeout 10 command` or `time sh -c '...'`.
+- Programs can make memory blocks they got from `mmap` bigger (`mremap`), which `realloc` does for big blocks. It always failed, so programs had to copy the whole block themselves.
+- Setting a time limit on a socket works with the numbers that 64-bit programs use (`SO_RCVTIMEO` and `SO_SNDTIMEO`, like Python's `settimeout` at the system level). It failed, and programs that didn't check that waited forever.
+- UDP messages can be as big as on Linux (65507 bytes) without changing any setting. iOS only sent 9216 bytes at a time.
+- Socket questions that servers and `sshd` ask get Linux's answers: `SO_PROTOCOL`, `SO_ACCEPTCONN`, `SO_BINDTODEVICE`, and `SO_PEERCRED` for a `socketpair`. `sshd` doesn't log "cannot determine VRF" for every connection anymore.
+- Profiling timers work (`setitimer` with `ITIMER_VIRTUAL` and `ITIMER_PROF`), which profilers use.
+- `eventfd` has its semaphore mode (`EFD_SEMAPHORE`).
+- A program that ignores `SIGCHLD` doesn't collect finished children anymore, like on Linux: they don't stay behind as zombies, and waiting for them reports that there are none.
+- A new process doesn't start out marked as continued when its parent was stopped and continued before.
+- `mkdir` keeps the sticky bit, so `mkdir` with mode 1777 makes a folder like `/tmp`.
+- `lseek` can find the holes in a file (`SEEK_DATA` and `SEEK_HOLE`), which `cp --sparse` and `tar -S` use.
+- Four fixes for programs that wait for files and connections. Edge-triggered `epoll` (`EPOLLET`) reports each write once instead of again on the next wait. `poll` says a folder is always ready, like a file. `ppoll` waits for times shorter than a millisecond, instead of returning right away, and `ppoll` and `pselect` give back the time that was left. `select` counts a file that's ready for reading and writing twice, like Linux.
 - Shellix could freeze when it was opened again after a while in the background, until iOS closed it. The terminal was resized with an animation each time the keyboard sent a notification, also while iOS was still bringing the app back.
 - Added a Shift key to the extra keys, next to Ctrl. Tap it for the next key, or hold it. With it, Tab sends Shift+Tab, the arrows send Shift+arrows, and letters become capitals. Shift+Tab and Shift+arrows also work on a hardware keyboard.
 - Scrolling works in programs that use the whole screen, like `vim`, `tmux` and `htop`. Swiping only moved over lines that Shellix had kept from the program's screen, which were old and new text mixed together. Now the program gets mouse wheel events if it asked for them, and arrow keys otherwise, like in other terminals. What was in the terminal before the program started is kept apart and comes back when it ends. When iOS stopped the terminal's display in the background, a program that had been running for a long time could come back in the wrong mode, which is fixed too.
@@ -388,6 +406,7 @@ Changes made in this fork by [jasjudge](https://github.com/jasjudge), compared t
 - `kernel/epoll.c`
 - `kernel/errno.c`
 - `kernel/errno.h`
+- `kernel/eventfd.c`
 - `kernel/exec.c`
 - `kernel/exit.c`
 - `kernel/fork.c`

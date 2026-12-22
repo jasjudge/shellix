@@ -89,6 +89,9 @@ void handle_interrupt(int interrupt) {
         // syscall) before doing pc -= 4.
         current->syscall_restart_pc = cpu->pc;
         current->syscall_restartable = false;
+        current->syscall_interrupted = false;
+        if (syscall_num != 128) // restart_syscall
+            current->restart_sleep = false;
 
         // === FAST PATH: Hot syscalls ===
         int fast_result = -1;  // -1 means fast path not taken
@@ -123,6 +126,8 @@ void handle_interrupt(int interrupt) {
             // Fast paths return int (small values), safe to use directly
             STRACE("%d call %-3d (fast) = 0x%x\n", current->pid, syscall_num, fast_result);
             int32_t signed_result = (int32_t)fast_result;
+            if (signed_result == _EINTR)
+                current->syscall_interrupted = current->syscall_restartable = true; // read or write
             if (signed_result >= -4095 && signed_result < 0) {
                 cpu->regs[0] = (uint64_t)(int64_t)signed_result;
             } else {
@@ -172,6 +177,7 @@ void handle_interrupt(int interrupt) {
                 // sleep would never end. Those keep returning EINTR (userspace
                 // handles their own restart with an adjusted timeout).
                 if ((int32_t)(uint32_t)result == -EINTR) {
+                    current->syscall_interrupted = true;
                     switch (syscall_num) {
                         case 98:  // futex
                         case 22:  // epoll_pwait

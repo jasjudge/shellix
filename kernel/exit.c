@@ -227,6 +227,25 @@ noreturn void do_exit(int status) {
                 leader->parent = parent;
         }
 
+        // A parent that ignores SIGCHLD (or set SA_NOCLDWAIT) never gets
+        // zombies, and its wait fails with ECHILD once no children are left.
+        // The child goes to init instead, which reaps it.
+        if (parent != NULL && parent->pid != 1 && leader->exit_signal == SIGCHLD_ &&
+                parent->sighand != NULL && leader->ptrace.tracer == NULL) {
+            lock(&parent->sighand->lock);
+            struct sigaction_ *chld = &parent->sighand->action[SIGCHLD_];
+            bool autoreap = chld->handler == SIG_IGN_ || (chld->flags & SA_NOCLDWAIT_);
+            unlock(&parent->sighand->lock);
+            struct task *init = autoreap ? pid_get_task(1) : NULL;
+            if (init != NULL) {
+                list_remove(&leader->siblings);
+                list_add(&init->children, &leader->siblings);
+                leader->parent = init;
+                notify(&parent->group->child_exit); // its wait may be over now
+                parent = init;
+            }
+        }
+
         if (parent == NULL) {
             // init died
             halt_system();
@@ -590,7 +609,10 @@ static bool reap_if_zombie(struct task *task, struct siginfo_ *info_out, struct 
         exit_code = task->group->group_exit_code;
     info_out->child.status = exit_code;
 
+    // Like Linux, the child's own time plus that of the children it waited
+    // for, so time used by grandchildren reaches the parent too.
     struct rusage_ rusage = task->group->rusage;
+    rusage_add(&rusage, &task->group->children_rusage);
     if (!(options & WNOWAIT_)) {
         lock(&current->group->lock);
         rusage_add(&current->group->children_rusage, &rusage);

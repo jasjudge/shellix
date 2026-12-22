@@ -430,7 +430,9 @@ int_t sys_socket(dword_t domain, dword_t type, dword_t protocol) {
     }
 #endif
 
-    if (domain == AF_LOCAL_ && real_type == SOCK_DGRAM)
+    // Darwin's UDP sockets can only send 9216 bytes at a time until they're
+    // told otherwise. Linux sends up to 65507 without being asked.
+    if ((domain == AF_LOCAL_ || domain == AF_INET_ || domain == AF_INET6_) && real_type == SOCK_DGRAM)
         allow_big_messages(sock);
     return sock_fd_create(sock, domain, type, protocol);
 }
@@ -756,7 +758,7 @@ int_t sys_bind(fd_t sock_fd, addr_t sockaddr_addr, uint_t sockaddr_len) {
 }
 
 static void fill_cred(struct ucred_ *cred) {
-    cred->pid = current->pid;
+    cred->pid = current->tgid; // the process, not the thread
     cred->uid = current->euid;
     cred->gid = current->egid;
 }
@@ -818,6 +820,7 @@ int_t sys_listen(fd_t sock_fd, int_t backlog) {
     int err = listen(sock->real_fd, backlog);
     if (err < 0)
         return errno_map();
+    sock->socket.listening = true;
     sockrestart_begin_listen(sock);
     return err;
 }
@@ -1031,6 +1034,9 @@ int_t sys_socketpair(dword_t domain, dword_t type, dword_t protocol, addr_t sock
         lock(&peer_lock);
         sock1->socket.unix_peer = sock2;
         sock2->socket.unix_peer = sock1;
+        // like Linux, each end's SO_PEERCRED is whoever made the pair
+        fill_cred(&sock1->socket.unix_cred);
+        fill_cred(&sock2->socket.unix_cred);
         sock1->socket.unix_packets = sock2->socket.unix_packets = packets;
         unlock(&peer_lock);
     }
@@ -1448,6 +1454,21 @@ int_t sys_setsockopt(fd_t sock_fd, dword_t level, dword_t option, addr_t value_a
         return 0;
     }
 
+    if (level == SOL_SOCKET_ && (option == 20 || option == 21 || option == SO_RCVTIMEO_ || option == SO_SNDTIMEO_)) {
+        if (value_len < 16)
+            return _EINVAL;
+        int64_t sec, usec;
+        memcpy(&sec, value, 8);
+        memcpy(&usec, value + 8, 8);
+        if (sec < 0 || usec < 0 || usec >= 1000000)
+            return _EDOM;
+        struct timeval tv = {.tv_sec = sec, .tv_usec = (int) usec};
+        bool recv = option == 20 || option == SO_RCVTIMEO_;
+        if (setsockopt(sock->real_fd, SOL_SOCKET, recv ? SO_RCVTIMEO : SO_SNDTIMEO, &tv, sizeof(tv)) < 0)
+            return errno_map();
+        return 0;
+    }
+
     // ICMP6_FILTER can only be set on real SOCK_RAW
     if (level == IPPROTO_ICMPV6 && option == ICMP6_FILTER_)
         return 0;
@@ -1517,8 +1538,37 @@ int_t sys_getsockopt(fd_t sock_fd, dword_t level, dword_t option, addr_t value_a
             *value_p = sock->socket.domain;
         else if (option == SO_TYPE_)
             *value_p = sock->socket.type;
-        else if (option == SO_PROTOCOL_)
+        else if (option == SO_PROTOCOL_) {
             *value_p = sock->socket.protocol;
+            // 0 means the default one, which Linux reports by its number
+            bool inet = sock->socket.domain == AF_INET_ || sock->socket.domain == AF_INET6_;
+            if (*value_p == 0 && inet && (sock->socket.type & 0xf) == SOCK_STREAM_)
+                *value_p = IPPROTO_TCP;
+            else if (*value_p == 0 && inet && (sock->socket.type & 0xf) == SOCK_DGRAM_)
+                *value_p = IPPROTO_UDP;
+        }
+    } else if (level == SOL_SOCKET_ && (option == 20 || option == 21 || option == SO_RCVTIMEO_ || option == SO_SNDTIMEO_)) {
+        // Darwin's struct timeval has a 32-bit tv_usec and padding after it
+        if (value_len < 16)
+            return _EINVAL;
+        struct timeval tv = {};
+        socklen_t tv_len = sizeof(tv);
+        bool recv = option == 20 || option == SO_RCVTIMEO_;
+        if (getsockopt(sock->real_fd, SOL_SOCKET, recv ? SO_RCVTIMEO : SO_SNDTIMEO, &tv, &tv_len) < 0)
+            return errno_map();
+        int64_t sec = tv.tv_sec, usec = tv.tv_usec;
+        memcpy(value, &sec, 8);
+        memcpy(value + 8, &usec, 8);
+        value_len = 16;
+    } else if (level == SOL_SOCKET_ && option == SO_BINDTODEVICE_) {
+        // never bound to a device (setsockopt ignores it): an empty name, like Linux
+        value_len = 0;
+    } else if (level == SOL_SOCKET_ && option == SO_ACCEPTCONN_) {
+        if (value_len < sizeof(dword_t))
+            return _EINVAL;
+        // Darwin doesn't answer this one, so it's remembered by listen()
+        *(dword_t *) value = sock->socket.listening;
+        value_len = sizeof(dword_t);
     } else if (level == SOL_SOCKET_ && option == SO_PEERCRED_) {
         struct ucred_ *cred = (struct ucred_ *) value;
         if (value_len != sizeof(*cred))

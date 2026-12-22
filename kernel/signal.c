@@ -410,6 +410,7 @@ static void receive_signal(struct sighand *sighand, struct siginfo_ *info) {
 
     if (action->flags & SA_RESETHAND_)
         *action = (struct sigaction_) {.handler = SIG_DFL_};
+    current->signal_handler_ran = true;
 }
 
 // Called with the sighand lock held. Returns the signal to deliver: the one
@@ -461,6 +462,7 @@ void receive_signals(void) {
     if (sighand == NULL)
         return;
     lock(&sighand->lock);
+    current->signal_handler_ran = false;
 
     // A saved mask means that the last system call was a call like sigsuspend
     // that changes the mask during the call. Only ignore a signal right now if
@@ -502,13 +504,20 @@ void receive_signals(void) {
 
     unlock(&sighand->lock);
 
-    // If reading or writing was interrupted by a signal that didn't call a handler, like
-    // SIGSTOP, the program isn't supposed to notice
-    if (current->syscall_restartable && current->cpu.pc == current->syscall_restart_pc &&
-            current->syscall_restart_num >= 63 && current->syscall_restart_num <= 66) {
+    // A system call that was interrupted by signals that didn't call a handler,
+    // like SIGSTOP and then SIGCONT, continues: the program isn't supposed to
+    // notice (Linux's ERESTARTSYS). An interrupted sleep continues for the time
+    // it had left, through restart_syscall.
+    if (current->syscall_interrupted && !current->signal_handler_ran &&
+            current->cpu.pc == current->syscall_restart_pc &&
+            current->group != NULL && !current->group->doing_group_exit) {
         current->cpu.pc -= 4;
-        current->cpu.regs[0] = current->syscall_restart_arg0;
+        if (current->restart_sleep)
+            current->cpu.regs[8] = 128; // restart_syscall
+        else
+            current->cpu.regs[0] = current->syscall_restart_arg0;
     }
+    current->syscall_interrupted = false;
     current->syscall_restartable = false;
 
     // this got moved out of the switch case in receive_signal to fix locking problems

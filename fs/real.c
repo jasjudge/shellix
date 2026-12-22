@@ -320,7 +320,24 @@ off_t realfs_lseek(struct fd *fd, off_t offset, int whence) {
         whence = SEEK_CUR;
     else if (whence == LSEEK_END)
         whence = SEEK_END;
-    else
+    else if (whence == 3 || whence == 4) { // SEEK_DATA, SEEK_HOLE (Darwin numbers them the other way)
+        bool data = whence == 3;
+        off_t res = lseek(fd->real_fd, offset, data ? SEEK_DATA : SEEK_HOLE);
+        if (res >= 0)
+            return res;
+        if (errno == ENXIO)
+            return _ENXIO;
+        // A file system that doesn't know where its holes are: like Linux,
+        // the whole file is data, with a hole at its end
+        struct stat st;
+        if (fstat(fd->real_fd, &st) < 0)
+            return errno_map();
+        if (offset < 0)
+            return _EINVAL;
+        if (offset >= st.st_size)
+            return _ENXIO;
+        return lseek(fd->real_fd, data ? offset : st.st_size, SEEK_SET);
+    } else
         return _EINVAL;
     off_t res = lseek(fd->real_fd, offset, whence);
     if (res < 0)
@@ -329,6 +346,10 @@ off_t realfs_lseek(struct fd *fd, off_t offset, int whence) {
 }
 
 int realfs_poll(struct fd *fd) {
+    // Like Linux, regular files and directories are always ready to read and
+    // write. Darwin's poll says a directory is never ready.
+    if (fd->type == S_IFREG || fd->type == S_IFDIR)
+        return POLLIN | POLLOUT;
     struct pollfd p = {.fd = fd->real_fd, .events = POLLPRI};
     // prevent POLLNVAL
     int flags = fcntl(fd->real_fd, F_GETFL, 0);
@@ -763,6 +784,15 @@ int realfs_mount(struct mount *mount) {
 }
 
 int realfs_fsync(struct fd *fd) {
+#if defined(__APPLE__) && defined(F_BARRIERFSYNC)
+    // Darwin's fsync hands the data to the drive without making it keep the
+    // order of writes, so a power loss or a crash of iOS could leave a database
+    // or a git repository broken. F_BARRIERFSYNC (what Apple recommends, and
+    // its SQLite uses) keeps the order at little cost. F_FULLFSYNC would be
+    // Linux's full promise, but takes milliseconds per call.
+    if (fcntl(fd->real_fd, F_BARRIERFSYNC) == 0)
+        return 0;
+#endif
     int err = fsync(fd->real_fd);
     if (err < 0)
         return errno_map();

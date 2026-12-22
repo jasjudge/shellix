@@ -47,6 +47,10 @@ struct tgroup;
 // Starts watching the CPU time if there's a limit for it
 void cpu_limit_start(struct tgroup *group);
 void cpu_limit_stop(struct tgroup *group); // with pids_lock
+// ITIMER_VIRTUAL and ITIMER_PROF. Without pids_lock or group->lock.
+struct timer_spec;
+int cpu_itimer_set(struct tgroup *group, int which, struct timer_spec spec, struct timer_spec *old_spec);
+struct timer_spec cpu_itimer_get(struct tgroup *group, int which);
 // Checks RLIMIT_FSIZE. Returns how much of size can be written at this position, or an error after sending SIGXFSZ.
 ssize_t fsize_limit(off_t_ offset, size_t size);
 
@@ -76,6 +80,11 @@ void rusage_add(struct rusage_ *dst, struct rusage_ *src);
 void rusage_note_memory(void);
 // Of all threads of this process
 struct rusage_ rusage_get_group(void);
+// Of all threads of another process. Must hold pids_lock, and not group->lock.
+struct rusage_ rusage_get_tgroup(struct tgroup *group);
+// Whether any thread of the process is on a CPU or waiting for one, rather
+// than sleeping. Must hold pids_lock.
+bool tgroup_is_running(struct tgroup *group);
 #define RUSAGE_SELF_ 0
 #define RUSAGE_THREAD_ 1
 #define RUSAGE_CHILDREN_ -1
