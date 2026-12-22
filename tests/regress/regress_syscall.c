@@ -2046,6 +2046,74 @@ static void test_prot_none_855(void) {
     munmap((void *) q, pg);
 }
 
+// A script's interpreter can itself be a script, as on Linux (up to 5 scripts
+// in a row, then ELOOP), and running a folder or an interpreter that can't be
+// run gives EACCES
+static int exec_output(const char *path, char *out, int size) {
+    int p[2];
+    if (pipe(p) < 0)
+        return -1;
+    pid_t c = fork();
+    if (c == 0) {
+        dup2(p[1], 1);
+        char *argv[] = {(char *) path, "A1", NULL};
+        execv(path, argv);
+        dprintf(1, "errno=%d", errno);
+        _exit(127);
+    }
+    close(p[1]);
+    int n = 0, r;
+    while (n < size - 1 && (r = read(p[0], out + n, size - 1 - n)) > 0)
+        n += r;
+    out[n] = '\0';
+    close(p[0]);
+    waitpid(c, NULL, 0);
+    return n;
+}
+
+static void write_script(const char *path, const char *text, mode_t mode) {
+    int f = open(path, O_CREAT | O_TRUNC | O_WRONLY, mode);
+    write(f, text, strlen(text));
+    close(f);
+    chmod(path, mode);
+}
+
+static void test_exec_scripts_855(void) {
+    char dir[] = "/tmp/regress_execXXXXXX";
+    if (mkdtemp(dir) == NULL)
+        return;
+    char path[8][96], text[160], out[512], want[512];
+    // s0 runs sh; s1..s5 each use the one before as their interpreter
+    for (int i = 0; i < 7; i++) {
+        snprintf(path[i], sizeof(path[i]), "%s/s%d", dir, i);
+        if (i == 0)
+            snprintf(text, sizeof(text), "#!/bin/sh\necho \"$*\"\n");
+        else
+            snprintf(text, sizeof(text), "#!%s x%d\n", path[i - 1], i);
+        write_script(path[i], text, 0755);
+    }
+    exec_output(path[1], out, sizeof(out));
+    snprintf(want, sizeof(want), "x1 %s A1\n", path[1]);
+    check(strcmp(out, want) == 0, "a script whose interpreter is a script runs");
+    exec_output(path[4], out, sizeof(out));
+    snprintf(want, sizeof(want), "x1 %s x2 %s x3 %s x4 %s A1\n", path[1], path[2], path[3], path[4]);
+    check(strcmp(out, want) == 0, "five scripts in a row run");
+    exec_output(path[5], out, sizeof(out));
+    snprintf(want, sizeof(want), "errno=%d", ELOOP);
+    check(strcmp(out, want) == 0, "six scripts in a row give ELOOP");
+
+    snprintf(want, sizeof(want), "errno=%d", EACCES);
+    exec_output(dir, out, sizeof(out));
+    check(strcmp(out, want) == 0, "running a folder gives EACCES");
+    write_script(path[0], "#!/bin/sh\necho ran\n", 0644);
+    exec_output(path[1], out, sizeof(out));
+    check(strcmp(out, want) == 0, "an interpreter that can't be run gives EACCES");
+
+    for (int i = 0; i < 7; i++)
+        unlink(path[i]);
+    rmdir(dir);
+}
+
 // A signal to a process group reaches every member, not just the leader
 static void test_pgroup_854(void) {
     for (int mode = 0; mode < 2; mode++) {
@@ -2183,6 +2251,7 @@ int main(int argc, char **argv) {
     test_hangups_852();
     test_pgroup_854();
     test_prot_none_855();
+    test_exec_scripts_855();
 
     printf("\n================ RESULT ================\n");
     printf("  PASS: %d    FAIL: %d\n", pass, fail);
