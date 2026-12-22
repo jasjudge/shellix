@@ -24,6 +24,10 @@ struct cpu_usage get_cpu_usage() {
     return usage;
 }
 
+int get_cpu_usage_per_cpu(struct cpu_usage *UNUSED(cpus), int UNUSED(max)) {
+    return 0;
+}
+
 struct mem_usage get_mem_usage() {
     struct mem_usage usage;
     char buf[1234];

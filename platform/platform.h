@@ -10,6 +10,8 @@ struct cpu_usage {
     uint64_t nice_ticks;
 };
 struct cpu_usage get_cpu_usage(void);
+// Fills in up to `max` cores and returns how many, or 0 if not known
+int get_cpu_usage_per_cpu(struct cpu_usage *cpus, int max);
 
 struct mem_usage {
     uint64_t total;

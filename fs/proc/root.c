@@ -1,4 +1,6 @@
 #include <sys/stat.h>
+#include <sys/resource.h>
+#include <time.h>
 #include <inttypes.h>
 #include <string.h>
 #include <stdlib.h>
@@ -28,15 +30,72 @@ static unsigned cpu_count(void) {
     return sysconf(_SC_NPROCESSORS_ONLN);
 }
 
+// CPU time for /proc/stat and /proc/uptime, in ticks of 10 ms. iOS updates
+// its own counters only about once a second, in jumps, so tools like top that
+// compare two readings a second or two apart got numbers that were far off.
+// Instead: each core has had 100 ticks a second since the device started, and
+// the busy ones are the CPU time of Shellix (all its programs), measured the
+// same way as each program's time in /proc/PID/stat. Like a virtual machine,
+// what other apps do isn't shown. `per` gets each core's share, split by how
+// busy iOS says each core has been.
+static struct cpu_usage cpu_times(struct cpu_usage *per, unsigned cpus) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    uint64_t core_ticks = (uint64_t) now.tv_sec * 100 + now.tv_nsec / 10000000;
+    struct rusage self;
+    getrusage(RUSAGE_SELF, &self);
+    struct cpu_usage all = {
+        .user_ticks = (uint64_t) self.ru_utime.tv_sec * 100 + self.ru_utime.tv_usec / 10000,
+        .system_ticks = (uint64_t) self.ru_stime.tv_sec * 100 + self.ru_stime.tv_usec / 10000,
+    };
+    uint64_t total = core_ticks * cpus;
+    uint64_t busy = all.user_ticks + all.system_ticks;
+    all.idle_ticks = total > busy ? total - busy : 0;
+    if (per == NULL)
+        return all;
+
+    struct cpu_usage host[64];
+    int known = get_cpu_usage_per_cpu(host, 64);
+    uint64_t host_busy_sum = 0;
+    if (known == (int) cpus)
+        for (unsigned i = 0; i < cpus; i++)
+            host_busy_sum += host[i].user_ticks + host[i].system_ticks + host[i].nice_ticks;
+    uint64_t user_left = all.user_ticks, system_left = all.system_ticks;
+    for (unsigned i = 0; i < cpus; i++) {
+        // a share of a long running total barely moves, so this stays smooth
+        double share = 1.0 / cpus;
+        if (host_busy_sum > 0)
+            share = (double) (host[i].user_ticks + host[i].system_ticks + host[i].nice_ticks) / host_busy_sum;
+        uint64_t user = i + 1 == cpus ? user_left : (uint64_t) (all.user_ticks * share);
+        uint64_t system = i + 1 == cpus ? system_left : (uint64_t) (all.system_ticks * share);
+        if (user > user_left) user = user_left;
+        if (system > system_left) system = system_left;
+        // a core can't be busier than it had time for
+        if (user + system > core_ticks) {
+            uint64_t over = user + system - core_ticks;
+            uint64_t from_user = over < user ? over : user;
+            user -= from_user;
+            system -= over - from_user;
+        }
+        user_left -= user;
+        system_left -= system;
+        per[i] = (struct cpu_usage) {.user_ticks = user, .system_ticks = system,
+            .idle_ticks = core_ticks - user - system};
+    }
+    return all;
+}
+
 static int proc_show_stat(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
-    struct cpu_usage usage = get_cpu_usage();
-    proc_printf(buf, "cpu  %"PRIu64" %"PRIu64" %"PRIu64" %"PRIu64" 0 0 0 0 0 0\n", usage.user_ticks, usage.nice_ticks, usage.system_ticks, usage.idle_ticks);
-    // Programs count these lines to find out how many cores there are. How busy each of
-    // them is isn't known, so pretend they all do the same amount of work.
+    // Programs count the cpuN lines to find out how many cores there are
     unsigned cpus = cpu_count();
+    if (cpus > 64)
+        cpus = 64;
+    struct cpu_usage per_cpu[64];
+    struct cpu_usage usage = cpu_times(per_cpu, cpus);
+    proc_printf(buf, "cpu  %"PRIu64" %"PRIu64" %"PRIu64" %"PRIu64" 0 0 0 0 0 0\n", usage.user_ticks, usage.nice_ticks, usage.system_ticks, usage.idle_ticks);
     for (unsigned i = 0; i < cpus; i++)
         proc_printf(buf, "cpu%u %"PRIu64" %"PRIu64" %"PRIu64" %"PRIu64" 0 0 0 0 0 0\n", i,
-                usage.user_ticks / cpus, usage.nice_ticks / cpus, usage.system_ticks / cpus, usage.idle_ticks / cpus);
+                per_cpu[i].user_ticks, per_cpu[i].nice_ticks, per_cpu[i].system_ticks, per_cpu[i].idle_ticks);
 
     // calculate btime (boot time in seconds since epoch) by subtracting uptime from current time
     struct uptime_info uptime = get_uptime();
@@ -98,7 +157,10 @@ static int proc_show_meminfo(struct proc_entry *UNUSED(entry), struct proc_data 
 static int proc_show_uptime(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
     struct uptime_info uptime_info = get_uptime();
     unsigned long uptime = uptime_info.uptime_ticks;
-    proc_printf(buf, "%lu.00 %lu.00\n", uptime, uptime);
+    // the second number is how long the cores were idle, added up over all of them
+    unsigned cpus = cpu_count();
+    uint64_t idle = cpu_times(NULL, cpus > 64 ? 64 : cpus).idle_ticks; // 100 a second
+    proc_printf(buf, "%lu.00 %"PRIu64".%02"PRIu64"\n", uptime, idle / 100, idle % 100);
     return 0;
 }
 

@@ -4,6 +4,7 @@ Changes made in this fork by [jasjudge](https://github.com/jasjudge), compared t
 
 ## Unreleased: ARM64
 
+- `ps`, `top` and `/proc` show how much memory programs really use. Before, the memory a program had only set aside counted as used, so Claude Code looked like it used 2 GB. `top` shows how busy programs are correctly: the CPU totals in `/proc/stat` now go up smoothly (iOS only updates its own about once a second, in jumps), and count the time used by Shellix, like a virtual machine. Each core has its own line, and `/proc/uptime` shows how long the cores were idle, and `/proc/PID/wchan` exists.
 - After Ctrl-Z and `fg`, a program waiting for another program (or for a network connection, a file lock, or reading at a position) carries on waiting, like on Linux, when it asked for that. Before, only plain reading and writing did.
 - Looking up files is about 3 times faster (`stat`, `open` and every other call that takes a path), and work that looks up many files, like `find`, `ls -lR` or loading Node modules, about 1.6 times. Shellix keeps the owners and permissions of files in a database, and now remembers what it read from it. When a file is changed from the Files app, Shellix is told and forgets what it remembered.
 - `fsync` and `fdatasync` make iOS keep the order of writes (`F_BARRIERFSYNC`), so a crash of iOS or a power loss can't leave a database or a git repository broken. Before, the data was only handed to the drive. It costs well under a millisecond.
@@ -455,6 +456,8 @@ Changes made in this fork by [jasjudge](https://github.com/jasjudge), compared t
 - `meson_options.txt`
 - `misc.h`
 - `platform/darwin.c`
+- `platform/linux.c`
+- `platform/platform.h`
 - `README.md`
 - `SECURITY.md`
 - `tests/e2e` (removed)

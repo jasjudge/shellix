@@ -1,3 +1,4 @@
+#include <sys/mman.h>
 #include <string.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -137,6 +138,45 @@ static int proc_pid_stat_show(struct proc_entry *entry, struct proc_data *buf) {
     return 0;
 }
 
+// A run of guest pages that sit next to each other in the app's memory, whose
+// residency is asked of the host in one go.
+struct rss_run {
+    char *start; // host address of the first page, NULL if none
+    unsigned long pages;
+    bool shared;
+};
+#define RSS_RUN_MAX 1024 // guest pages
+
+// Adds how many pages of the run are really in memory. Guest memory is the
+// app's own memory, so mincore tells which pages were ever touched: reserved
+// but unused memory, which is most of what big programs map, isn't counted.
+static void rss_run_flush(struct rss_run *run, unsigned long *resident, unsigned long *shared) {
+    if (run->start == NULL)
+        return;
+    static long host_page;
+    if (host_page == 0)
+        host_page = sysconf(_SC_PAGESIZE);
+    uintptr_t first = (uintptr_t) run->start & ~(uintptr_t) (host_page - 1);
+    uintptr_t end = (uintptr_t) run->start + run->pages * PAGE_SIZE;
+    size_t host_pages = (end - first + host_page - 1) / host_page;
+    char vec[RSS_RUN_MAX * PAGE_SIZE / 4096 + 2];
+    unsigned long in = 0;
+    if (host_pages <= sizeof(vec) && mincore((void *) first, end - first, (void *) vec) == 0) {
+        for (unsigned long i = 0; i < run->pages; i++) {
+            uintptr_t addr = (uintptr_t) run->start + i * PAGE_SIZE;
+            if (vec[(addr - first) / host_page] & 1)
+                in++;
+        }
+    } else {
+        in = run->pages; // can't tell, so count it all like before
+    }
+    *resident += in;
+    if (run->shared)
+        *shared += in;
+    run->start = NULL;
+    run->pages = 0;
+}
+
 // Count mapped pages by walking the page table. Must hold general_lock, which is
 // what keeps task->mem alive (do_exit unpublishes the mm under it).
 static void count_pages(struct task *task, unsigned long *total, unsigned long *resident, unsigned long *shared) {
@@ -145,21 +185,27 @@ static void count_pages(struct task *task, unsigned long *total, unsigned long *
     if (mem == NULL)
         return;
     read_wrlock(&mem->lock);
+    struct rss_run run = {NULL, 0, false};
     page_t page = 0;
     while (page < MEM_PAGES) {
         struct pt_entry *pt = mem_pt(mem, page);
         if (pt != NULL) {
             (*total)++;
-            // A page backed by real data (not a pure PROT_NONE
-            // reservation / lazy anon) counts as resident.
-            if (pt->data != NULL) {
-                (*resident)++;
-                if (pt->flags & P_SHARED)
-                    (*shared)++;
+            if (pt->data != NULL && pt->data->data != NULL) {
+                char *host = (char *) pt->data->data + pt->offset;
+                bool is_shared = (pt->flags & P_SHARED) != 0;
+                if (run.start == NULL || host != run.start + run.pages * PAGE_SIZE ||
+                        is_shared != run.shared || run.pages >= RSS_RUN_MAX) {
+                    rss_run_flush(&run, resident, shared);
+                    run.start = host;
+                    run.shared = is_shared;
+                }
+                run.pages++;
             }
         }
         mem_next_page(mem, &page);
     }
+    rss_run_flush(&run, resident, shared);
     read_wrunlock(&mem->lock);
 }
 
@@ -187,6 +233,17 @@ static int proc_pid_statm_show(struct proc_entry *entry, struct proc_data *buf) 
     proc_printf(buf, "%lu ", 0);        // dirty (always 0 since linux 2.6)
     proc_printf(buf, "\n");
 
+    proc_put_task(task);
+    return 0;
+}
+
+// What a sleeping thread waits in, by kernel function name. Linux shows "0"
+// when it won't say, and so does Shellix, which has no such names to give.
+static int proc_pid_wchan_show(struct proc_entry *entry, struct proc_data *buf) {
+    struct task *task = proc_get_task(entry);
+    if (task == NULL)
+        return _ESRCH;
+    proc_printf(buf, "0");
     proc_put_task(task);
     return 0;
 }
@@ -681,6 +738,7 @@ struct proc_children proc_pid_children = PROC_CHILDREN({
     {"statm", .show = proc_pid_statm_show},
     {"status", .show = proc_pid_status_show},
     {"task", S_IFDIR, .readdir = proc_pid_task_readdir},
+    {"wchan", .show = proc_pid_wchan_show},
 });
 
 struct proc_dir_entry proc_pid = {NULL, S_IFDIR,

@@ -28,6 +28,24 @@ struct cpu_usage get_cpu_usage(void) {
     return usage;
 }
 
+int get_cpu_usage_per_cpu(struct cpu_usage *cpus, int max) {
+    natural_t count = 0;
+    processor_info_array_t info = NULL;
+    mach_msg_type_number_t info_count = 0;
+    if (host_processor_info(cached_host_self(), PROCESSOR_CPU_LOAD_INFO, &count, &info, &info_count) != KERN_SUCCESS)
+        return 0;
+    processor_cpu_load_info_t load = (processor_cpu_load_info_t) info;
+    int n = 0;
+    for (natural_t i = 0; i < count && n < max; i++, n++) {
+        cpus[n].user_ticks = load[i].cpu_ticks[CPU_STATE_USER];
+        cpus[n].system_ticks = load[i].cpu_ticks[CPU_STATE_SYSTEM];
+        cpus[n].idle_ticks = load[i].cpu_ticks[CPU_STATE_IDLE];
+        cpus[n].nice_ticks = load[i].cpu_ticks[CPU_STATE_NICE];
+    }
+    vm_deallocate(mach_task_self(), (vm_address_t) info, info_count * sizeof(*info));
+    return n;
+}
+
 struct mem_usage get_mem_usage() {
     // Last successful reading; served as a fallback so a transient (or
     // OS-beta-induced) host_info failure degrades /proc/meminfo instead of
