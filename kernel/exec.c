@@ -525,7 +525,11 @@ static int format_exec(struct fd *fd, const char *file, struct exec_args argv, s
     return _ENOEXEC;
 }
 
-static int shebang_exec(struct fd *fd, const char *file, struct exec_args argv, struct exec_args envp) {
+// Like Linux's exec_binprm: a script's interpreter can be a script too, up
+// to this many times, and then execve fails with ELOOP
+#define SHEBANG_MAX_DEPTH 4
+
+static int shebang_exec(struct fd *fd, const char *file, struct exec_args argv, struct exec_args envp, int depth) {
     // read the first 128 bytes to get the shebang line out of
     if (fd->ops->lseek(fd, 0, SEEK_SET))
         return _EIO;
@@ -579,7 +583,11 @@ static int shebang_exec(struct fd *fd, const char *file, struct exec_args argv, 
     if (args_rest_size + extra_args_size >= ARGV_MAX)
         return _E2BIG;
 
-    char new_argv_buf[ARGV_MAX];
+    // on the heap: ARGV_MAX is 128K, too much for a host thread's stack
+    // once interpreters nest
+    char *new_argv_buf = malloc(ARGV_MAX);
+    if (new_argv_buf == NULL)
+        return _ENOMEM;
     struct exec_args new_argv = {.args = new_argv_buf};
     size_t n = 0;
     strcpy(new_argv_buf, interpreter);
@@ -596,11 +604,28 @@ static int shebang_exec(struct fd *fd, const char *file, struct exec_args argv, 
     memcpy(new_argv_buf + n, argv_rest.args, args_rest_size);
     new_argv.count += argv_rest.count;
 
+    int err;
     struct fd *interpreter_fd = generic_open(interpreter, O_RDONLY_, 0);
-    if (IS_ERR(interpreter_fd))
-        return PTR_ERR(interpreter_fd);
-    int err = format_exec(interpreter_fd, interpreter, new_argv, envp);
+    if (IS_ERR(interpreter_fd)) {
+        err = PTR_ERR(interpreter_fd);
+        goto out_free_argv;
+    }
+    // the interpreter has to be something execve could run itself
+    if (!S_ISREG(interpreter_fd->open_stat.mode) || !(interpreter_fd->open_stat.mode & 0111)) {
+        err = _EACCES;
+        goto out_close;
+    }
+    err = format_exec(interpreter_fd, interpreter, new_argv, envp);
+    if (err == _ENOEXEC) {
+        if (depth >= SHEBANG_MAX_DEPTH)
+            err = _ELOOP;
+        else
+            err = shebang_exec(interpreter_fd, interpreter, new_argv, envp, depth + 1);
+    }
+out_close:
     fd_close(interpreter_fd);
+out_free_argv:
+    free(new_argv_buf);
     return err;
 }
 
@@ -620,15 +645,17 @@ int __do_execve(const char *file, struct exec_args argv, struct exec_args envp) 
     struct statbuf stat = fd->open_stat;
     int err;
 
-    // if nobody has permission to execute, it should be safe to not execute
-    if (!(stat.mode & 0111)) {
+    // only a regular file can be run (a folder gave EIO when it couldn't be
+    // read), and if nobody has permission to execute, it should be safe to
+    // not execute
+    if (!S_ISREG(stat.mode) || !(stat.mode & 0111)) {
         fd_close(fd);
         return _EACCES;
     }
 
     err = format_exec(fd, file, argv, envp);
     if (err == _ENOEXEC)
-        err = shebang_exec(fd, file, argv, envp);
+        err = shebang_exec(fd, file, argv, envp, 0);
     fd_close(fd);
     if (err < 0)
         return err;
