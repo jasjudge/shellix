@@ -649,6 +649,7 @@ int_t sys_munmap(addr_t addr, addr_t len) {
 
 #define MREMAP_MAYMOVE_ 1
 #define MREMAP_FIXED_ 2
+#define MREMAP_DONTUNMAP_ 4
 
 // Copies a moved mapping. A page that can't be read was never touched (a lazy
 // one), so it stays zero in the new place.
@@ -672,19 +673,90 @@ static void mremap_copy(addr_t from, addr_t to, addr_t len) {
     free(buf);
 }
 
-addr_t sys_mremap(addr_t addr, addr_t old_len, addr_t new_len, dword_t flags) {
-    STRACE("mremap(%#llx, %#llx, %#llx, %d)", (unsigned long long) addr,
-            (unsigned long long) old_len, (unsigned long long) new_len, flags);
-    if (PGOFFSET(addr) != 0)
+// MREMAP_FIXED (move to new_addr, replacing what's there) and
+// MREMAP_DONTUNMAP (move, and leave the old range mapped but empty). The
+// pages themselves move, as in Linux's move_vma, so a file or shared mapping
+// stays shared and nothing is copied.
+static addr_t mremap_move(addr_t addr, pages_t old_pages, pages_t new_pages, dword_t flags, addr_t new_addr) {
+    struct mem *mem = current->mem;
+    page_t from = PAGE(addr);
+    if ((flags & MREMAP_FIXED_) && PGOFFSET(new_addr) != 0)
         return _EINVAL;
-    if (flags & ~(MREMAP_MAYMOVE_ | MREMAP_FIXED_))
+    page_t to = PAGE(new_addr);
+    if ((flags & MREMAP_FIXED_) && (to >= MEM_PAGES || new_pages > MEM_PAGES - to))
         return _EINVAL;
-    if ((flags & MREMAP_FIXED_) && !(flags & MREMAP_MAYMOVE_))
+    // like Linux, the old and new ranges can't overlap
+    if ((flags & MREMAP_FIXED_) && to < from + old_pages && from < to + new_pages)
         return _EINVAL;
-    if (flags & MREMAP_FIXED_) {
-        FIXME("missing MREMAP_FIXED");
+
+    write_wrlock(&mem->lock);
+    // all of the old range has to be mapped
+    unsigned pt_flags = 0;
+    bool private_anon = true;
+    for (page_t page = from; page < from + old_pages; page++) {
+        struct pt_entry *entry = mem_pt(mem, page);
+        struct mem_reservation *r = entry ? NULL : mem_find_reservation(mem, page);
+        if (entry == NULL && r == NULL) {
+            write_wrunlock(&mem->lock);
+            return _EFAULT;
+        }
+        unsigned f = entry ? entry->flags : r->flags;
+        if (page == from)
+            pt_flags = f;
+        if (!(f & P_ANONYMOUS) || (f & P_SHARED))
+            private_anon = false;
+    }
+    // Linux before 5.13 took DONTUNMAP only for private anonymous memory:
+    // the old range is refilled with zero pages, which is only right there
+    if ((flags & MREMAP_DONTUNMAP_) && !private_anon) {
+        write_wrunlock(&mem->lock);
         return _EINVAL;
     }
+    // only private anonymous memory grows (see sys_mremap)
+    if (new_pages > old_pages && !private_anon) {
+        write_wrunlock(&mem->lock);
+        return _ENOMEM;
+    }
+    if (!(flags & MREMAP_FIXED_)) {
+        to = pt_find_hole(mem, new_pages);
+        if (to == BAD_PAGE) {
+            write_wrunlock(&mem->lock);
+            return _ENOMEM;
+        }
+    }
+
+    unsigned new_flags = pt_flags & ~(P_COW | P_CODE | P_ANONYMOUS);
+    pages_t moved = new_pages < old_pages ? new_pages : old_pages;
+    if (new_pages < old_pages)
+        pt_unmap_always(mem, from + new_pages, old_pages - new_pages);
+    if (flags & MREMAP_FIXED_)
+        pt_unmap_always(mem, to, new_pages);
+    int err = pt_move(mem, from, to, moved);
+    if (err >= 0 && new_pages > old_pages)
+        err = pt_map_nothing(mem, to + old_pages, new_pages - old_pages, new_flags);
+    if (err >= 0 && (flags & MREMAP_DONTUNMAP_))
+        err = pt_map_nothing(mem, from, old_pages, new_flags);
+    write_wrunlock(&mem->lock);
+    if (err < 0)
+        return err;
+    return (addr_t) to << PAGE_BITS;
+}
+
+addr_t sys_mremap(addr_t addr, addr_t old_len, addr_t new_len, dword_t flags, addr_t fixed_addr) {
+    STRACE("mremap(%#llx, %#llx, %#llx, %d, %#llx)", (unsigned long long) addr,
+            (unsigned long long) old_len, (unsigned long long) new_len, flags,
+            (unsigned long long) fixed_addr);
+    if (PGOFFSET(addr) != 0)
+        return _EINVAL;
+    if (flags & ~(MREMAP_MAYMOVE_ | MREMAP_FIXED_ | MREMAP_DONTUNMAP_))
+        return _EINVAL;
+    if ((flags & (MREMAP_FIXED_ | MREMAP_DONTUNMAP_)) && !(flags & MREMAP_MAYMOVE_))
+        return _EINVAL;
+    // DONTUNMAP keeps the size, as in Linux
+    if ((flags & MREMAP_DONTUNMAP_) && PAGE_ROUND_UP(old_len) != PAGE_ROUND_UP(new_len))
+        return _EINVAL;
+    if ((flags & (MREMAP_FIXED_ | MREMAP_DONTUNMAP_)) && new_len != 0 && old_len != 0)
+        return mremap_move(addr, PAGE_ROUND_UP(old_len), PAGE_ROUND_UP(new_len), flags, fixed_addr);
     if (new_len == 0 || old_len == 0)
         return _EINVAL;
     pages_t old_pages = PAGE_ROUND_UP(old_len);
