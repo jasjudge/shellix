@@ -1,3 +1,4 @@
+#include "kernel/flightlog.h"
 #include "fs/proc.h"
 #include "fs/proc/shellix.h"
 #include "kernel/errno.h"
@@ -363,6 +364,13 @@ static ssize_t proc_shellix_write_report(struct proc_entry *UNUSED(entry), struc
     return (ssize_t) data->size;
 }
 
+static int proc_shellix_show_log(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+    return flightlog_show(buf, false);
+}
+static int proc_shellix_show_log_old(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
+    return flightlog_show(buf, true);
+}
+
 static int proc_shellix_show_open(struct proc_entry *UNUSED(entry), struct proc_data *buf) {
     proc_printf(buf, "Write a link here to open it in Safari or another app. The open command does this.\n");
     return 0;
@@ -405,6 +413,8 @@ struct proc_children proc_shellix_children = PROC_CHILDREN({
     {"jit", .show = proc_shellix_show_jit, .pwrite = proc_shellix_write_jit},
 #endif
     {"keepalive", .show = proc_shellix_show_keepalive, .pwrite = proc_shellix_write_keepalive},
+    {"log", .show = proc_shellix_show_log},
+    {"log.old", .show = proc_shellix_show_log_old},
     {"open", .show = proc_shellix_show_open, .pwrite = proc_shellix_write_open},
     {"poll_spin", .show = proc_shellix_show_poll_spin, .pwrite = proc_shellix_write_poll_spin},
     {"report", .show = proc_shellix_show_report, .pwrite = proc_shellix_write_report},

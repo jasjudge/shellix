@@ -14,6 +14,7 @@
 #include "util/sync.h"
 #include "util/fifo.h"
 #include "kernel/task.h"
+#include "kernel/flightlog.h"
 #include "misc.h"
 
 #define LOG_BUF_SHIFT 20
@@ -102,6 +103,8 @@ static void log_line(const char *line);
 static void output_line(const char *line) {
     // send it to stdout or wherever
     log_line(line);
+    // and to the log that's kept after a crash
+    flightlog_kernel_message(line);
     // add it to the circular buffer
     log_buf_append(line);
     log_buf_append("\n");

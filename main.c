@@ -1,3 +1,4 @@
+#include "kernel/flightlog.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -364,6 +365,9 @@ static void *shellix_cli_memory_governor_thread(void *arg) {
     (void) arg;
     for (;;) {
         shellix_cli_memory_governor_tick();
+        uint64_t ram = shellix_cli_host_ram(), footprint = shellix_cli_phys_footprint();
+        uint64_t limit = (uint64_t) ((double) ram * 0.8);
+        flightlog_tick(footprint, limit > footprint ? limit - footprint : 0, NULL);
         usleep(250 * 1000);
     }
     return NULL;
@@ -482,6 +486,9 @@ int main(int argc, char *const argv[]) {
     // os_proc_available_memory(); the equivalent honest pair is the host's
     // physical RAM as the ceiling and (ceiling - our own footprint) as the
     // headroom, which is what a CLI process actually has to play with.
+    // SHELLIX_LOG_DIR=folder: keep the log there, like the app does (kernel/flightlog.c)
+    if (getenv("SHELLIX_LOG_DIR") != NULL)
+        flightlog_open(getenv("SHELLIX_LOG_DIR"), "Shellix command line");
     shellix_cli_memory_governor_start();
 
     int err = xX_main_Xx(argc, argv, envp);

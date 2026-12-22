@@ -13,6 +13,7 @@
 #include "kernel/ptrace.h"
 #include "fs/fd.h"
 #include "fs/tty.h"
+#include "kernel/flightlog.h"
 #ifdef SHELLIX_JIT
 #include "asbestos/guest-arm64/jit.h"
 #endif
@@ -248,6 +249,7 @@ noreturn void do_exit(int status) {
 
         if (parent == NULL) {
             // init died
+            flightlog("=== stop: init ended (status %#x), so Shellix closes", status);
             halt_system();
         } else {
             leader->zombie = true;

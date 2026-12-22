@@ -31,13 +31,17 @@
 #include "kernel/mm.h"
 #import <mach/mach.h>
 #import <os/proc.h>
+#import <MetricKit/MetricKit.h>
+#include <stdatomic.h>
+#include <sys/utsname.h>
+#include "kernel/flightlog.h"
 #include "fs/dyndev.h"
 #include "fs/videoenc.h"
 #include "fs/devices.h"
 #include "fs/path.h"
 
 
-@interface AppDelegate ()
+@interface AppDelegate () <MXMetricManagerSubscriber>
 
 @property SCNetworkReachabilityRef reachability;
 
@@ -59,6 +63,7 @@ static void ios_handle_exit(struct task *task, int code) {
 }
 
 static void ios_handle_die(const char *msg) {
+    flightlog("Shellix stopped itself: %s", msg);
     NSString *message = [NSString stringWithFormat:@"%s: %s", __func__, msg];
     ShellixExceptionHandler([[NSException alloc] initWithName:NSGenericException reason:message userInfo:nil]);
 }
@@ -77,16 +82,29 @@ static int bootError;
 // much memory the device actually has. The kernel side owns the state machine
 // (BRAKE below 10% headroom, release above 15%, critical pressure forces it,
 // and a feed older than 2s fails closed); this just reports the truth.
-static void shellix_memory_governor_tick(bool pressureCritical) {
+// For kernel/flightlog.c: what the app is doing, when it's worth saying
+static atomic_bool appInBackground;
+static const char *app_state(void) {
+    return atomic_load(&appInBackground) ? "in the background" : NULL;
+}
+
+// `event`: something iOS said about memory, logged right away
+static void shellix_memory_governor_tick(bool pressureCritical, const char *event) {
     task_vm_info_data_t info;
     mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
     uint64_t footprint = 0;
     if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) == KERN_SUCCESS)
         footprint = info.phys_footprint;
     uint64_t avail = (uint64_t) os_proc_available_memory();
-    if (footprint == 0 || avail == 0)
-        return; // couldn't measure -- the kernel's staleness rule handles a dead feed
-    shellix_set_memory_status(footprint + avail, avail, pressureCritical);
+    if (footprint != 0 && avail != 0) // else the kernel's staleness rule handles a dead feed
+        shellix_set_memory_status(footprint + avail, avail, pressureCritical);
+    if (footprint == 0)
+        return;
+    // avail is 0 when iOS doesn't say (the simulator): logged without a limit
+    if (event != NULL)
+        flightlog_sample(footprint, avail, event, app_state());
+    else
+        flightlog_tick(footprint, avail, app_state());
 }
 
 static void shellix_memory_governor_start(void) {
@@ -99,7 +117,7 @@ static void shellix_memory_governor_start(void) {
         timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, q);
         dispatch_source_set_timer(timer, DISPATCH_TIME_NOW,
                                   250 * NSEC_PER_MSEC, 50 * NSEC_PER_MSEC);
-        dispatch_source_set_event_handler(timer, ^{ shellix_memory_governor_tick(false); });
+        dispatch_source_set_event_handler(timer, ^{ shellix_memory_governor_tick(false, NULL); });
         dispatch_resume(timer);
         // OS pressure events arrive faster than any poll -- treat CRITICAL as
         // an immediate brake regardless of our own arithmetic.
@@ -109,13 +127,13 @@ static void shellix_memory_governor_start(void) {
                                           q);
         dispatch_source_set_event_handler(pressure, ^{
             bool critical = (dispatch_source_get_data(pressure) & DISPATCH_MEMORYPRESSURE_CRITICAL) != 0;
-            shellix_memory_governor_tick(critical);
+            shellix_memory_governor_tick(critical, critical ? "iOS says memory is critical" : "iOS memory warning");
         });
         dispatch_resume(pressure);
     });
     // Synchronous first feed so footprint mode is active before the first
     // guest process ever runs.
-    shellix_memory_governor_tick(false);
+    shellix_memory_governor_tick(false, "at start");
 }
 
 // Install the legacy ledger cap from the device's
@@ -266,6 +284,7 @@ static void shellix_install_anon_cap(void) {
 }
 
 - (BOOL)application:(UIApplication *)application willFinishLaunchingWithOptions:(NSDictionary<UIApplicationLaunchOptionsKey,id> *)launchOptions {
+    [self startLog]; // first, so that starting up is in it too
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     if ([defaults boolForKey:@"hail mary"]) {
         [defaults removeObjectForKey:kPreferenceBootCommandKey];
@@ -361,6 +380,101 @@ void NetworkReachabilityCallback(SCNetworkReachabilityRef target, SCNetworkReach
     if (self.reachability != NULL) {
         SCNetworkReachabilityUnscheduleFromRunLoop(self.reachability, CFRunLoopGetMain(), kCFRunLoopCommonModes);
         CFRelease(self.reachability);
+    }
+}
+
+#pragma mark - Log kept after a crash (kernel/flightlog.c)
+
+- (void)startLog {
+    struct utsname u;
+    uname(&u);
+    NSString *version = [NSString stringWithFormat:@"Shellix %@ (%@), %@ %@, %s",
+                         [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"],
+                         [NSBundle.mainBundle objectForInfoDictionaryKey:(NSString *) kCFBundleVersionKey],
+                         UIDevice.currentDevice.systemName, UIDevice.currentDevice.systemVersion, u.machine];
+    flightlog_open([ContainerURL() URLByAppendingPathComponent:@"Logs"].fileSystemRepresentation, version.UTF8String);
+
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    [center addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
+        atomic_store(&appInBackground, true);
+        flightlog("app: went to the background");
+    }];
+    [center addObserverForName:UIApplicationWillEnterForegroundNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
+        atomic_store(&appInBackground, false);
+        flightlog("app: back on screen");
+    }];
+    [center addObserverForName:UIApplicationDidReceiveMemoryWarningNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
+        flightlog("app: iOS memory warning");
+    }];
+    [center addObserverForName:UIApplicationProtectedDataWillBecomeUnavailable object:nil queue:nil usingBlock:^(NSNotification *note) {
+        flightlog("app: the device is being locked");
+    }];
+    [center addObserverForName:UIApplicationProtectedDataDidBecomeAvailable object:nil queue:nil usingBlock:^(NSNotification *note) {
+        flightlog("app: the device was unlocked");
+    }];
+    [center addObserverForName:UIApplicationWillTerminateNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
+        flightlog("=== stop: iOS closed Shellix");
+    }];
+    [center addObserverForName:NSProcessInfoThermalStateDidChangeNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
+        static const char *names[] = {"normal", "fair", "serious", "critical"};
+        NSProcessInfoThermalState state = NSProcessInfo.processInfo.thermalState;
+        flightlog("app: the device's temperature is %s", state < 4 ? names[state] : "unknown");
+    }];
+
+    // iOS's own reports: why the app ended (out of memory, crashed, frozen...),
+    // and crash reports, given to the app at a later start
+    [MXMetricManager.sharedManager addSubscriber:self];
+}
+
+static NSURL *logsFolder(void) {
+    return [ContainerURL() URLByAppendingPathComponent:@"Logs"];
+}
+
+static void saveReport(NSData *json, NSString *kind) {
+    NSDateFormatter *format = [NSDateFormatter new];
+    format.dateFormat = @"yyyy-MM-dd_HHmmss";
+    format.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    NSString *name = [NSString stringWithFormat:@"ios-%@-%@.json", kind, [format stringFromDate:NSDate.date]];
+    [json writeToURL:[logsFolder() URLByAppendingPathComponent:name] atomically:YES];
+    flightlog("iOS gave a %s report, saved as %s", kind.UTF8String, name.UTF8String);
+}
+
+- (void)didReceiveMetricPayloads:(NSArray<MXMetricPayload *> *)payloads {
+    for (MXMetricPayload *payload in payloads) {
+        saveReport(payload.JSONRepresentation, @"metrics");
+        MXAppExitMetric *exits = payload.applicationExitMetrics;
+        if (exits == nil)
+            continue;
+        MXForegroundExitData *fg = exits.foregroundExitData;
+        MXBackgroundExitData *bg = exits.backgroundExitData;
+        flightlog("iOS: how Shellix ended, %s to %s. On screen: %lu normally, %lu out of memory, %lu crashed (%lu bad access, %lu illegal instruction), %lu frozen. "
+                  "In the background: %lu normally, %lu out of memory, %lu for other apps' memory, %lu crashed (%lu bad access, %lu illegal instruction), %lu frozen, %lu too much CPU, %lu holding a file lock, %lu background task too long",
+                  payload.timeStampBegin.description.UTF8String, payload.timeStampEnd.description.UTF8String,
+                  (unsigned long) fg.cumulativeNormalAppExitCount, (unsigned long) fg.cumulativeMemoryResourceLimitExitCount,
+                  (unsigned long) fg.cumulativeAbnormalExitCount, (unsigned long) fg.cumulativeBadAccessExitCount,
+                  (unsigned long) fg.cumulativeIllegalInstructionExitCount, (unsigned long) fg.cumulativeAppWatchdogExitCount,
+                  (unsigned long) bg.cumulativeNormalAppExitCount, (unsigned long) bg.cumulativeMemoryResourceLimitExitCount,
+                  (unsigned long) bg.cumulativeMemoryPressureExitCount, (unsigned long) bg.cumulativeAbnormalExitCount,
+                  (unsigned long) bg.cumulativeBadAccessExitCount, (unsigned long) bg.cumulativeIllegalInstructionExitCount,
+                  (unsigned long) bg.cumulativeAppWatchdogExitCount, (unsigned long) bg.cumulativeCPUResourceLimitExitCount,
+                  (unsigned long) bg.cumulativeSuspendedWithLockedFileExitCount,
+                  (unsigned long) bg.cumulativeBackgroundTaskAssertionTimeoutExitCount);
+    }
+}
+
+- (void)didReceiveDiagnosticPayloads:(NSArray<MXDiagnosticPayload *> *)payloads {
+    for (MXDiagnosticPayload *payload in payloads) {
+        saveReport(payload.JSONRepresentation, @"diagnostics");
+        for (MXCrashDiagnostic *crash in payload.crashDiagnostics)
+            flightlog("iOS crash report: build %s, exception %s, signal %s, %s",
+                      crash.metaData.applicationBuildVersion.UTF8String, crash.exceptionType.description.UTF8String,
+                      crash.signal.description.UTF8String, crash.terminationReason.UTF8String ?: "");
+        for (MXHangDiagnostic *hang in payload.hangDiagnostics)
+            flightlog("iOS: Shellix froze for %s", hang.hangDuration.description.UTF8String);
+        for (MXCPUExceptionDiagnostic *cpu in payload.cpuExceptionDiagnostics)
+            flightlog("iOS: too much CPU, %s in %s", cpu.totalCPUTime.description.UTF8String, cpu.totalSampledTime.description.UTF8String);
+        for (MXDiskWriteExceptionDiagnostic *disk in payload.diskWriteExceptionDiagnostics)
+            flightlog("iOS: too many disk writes, %s", disk.totalWritesCaused.description.UTF8String);
     }
 }
 

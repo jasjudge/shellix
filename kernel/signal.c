@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include "kernel/calls.h"
 #include "kernel/signal.h"
+#include "kernel/flightlog.h"
 #include "kernel/task.h"
 #include "kernel/vdso.h"
 #include "emu/interrupt.h"
@@ -327,6 +328,13 @@ static void receive_signal(struct sighand *sighand, struct siginfo_ *info) {
 
         case SIGNAL_KILL:
             unlock(&sighand->lock); // do_exit must be called without this lock
+            if (sig == SIGSEGV_ || sig == SIGBUS_ || sig == SIGILL_ || sig == SIGFPE_ ||
+                    sig == SIGABRT_ || sig == SIGSYS_ || sig == SIGTRAP_)
+                flightlog("process %d (%.16s) crashed: signal %d, pc %#llx, address %#llx",
+                        current->tgid, current->comm, sig, (unsigned long long) current->cpu.pc,
+                        (unsigned long long) info->fault.addr);
+            else if (sig == SIGKILL_)
+                flightlog("process %d (%.16s) killed (SIGKILL from %d)", current->tgid, current->comm, info->kill.pid);
             do_exit_group(sig);
     }
 

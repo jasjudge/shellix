@@ -4,6 +4,7 @@ Changes made in this fork by [jasjudge](https://github.com/jasjudge), compared t
 
 ## Unreleased: ARM64
 
+- A log that's kept when Shellix crashes or iOS ends it: `cat /proc/ish/log` (and `/proc/ish/log.old`, the one before). It has memory use every 5 seconds (every second when it gets tight, and right away on iOS memory warnings or a sudden jump), with the programs using the most, programs that crash and why, kernel messages, going to the background and back, and at each start whether the run before ended without warning. iOS's own reports about how the app ended and its crash reports (MetricKit) are added when iOS hands them over. Everything stays on the device.
 - After Ctrl-Z and `fg`, waits with a time limit end when they should, like on Linux: futex waits, `pthread_cond_timedwait` and `sem_timedwait` at their original end time (they used to start the full time again), and `epoll_wait` returns EINTR. `sigtimedwait` no longer starts its time again whenever it wakes up for another reason.
 - A program with a thread that kept the processor busy without system calls froze: no other thread could start, and it couldn't even be stopped. Such a thread now takes turns like it was meant to.
 - Threads are only listed inside their program's `/proc/PID/task` folder, as on Linux, and each one there shows its own CPU time. Before, every thread also showed up in `ps` and `top` as a separate program with the whole program's CPU time, which made `top` show the wrong numbers.

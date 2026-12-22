@@ -217,6 +217,11 @@ static void count_pages(struct task *task, unsigned long *total, unsigned long *
     read_wrunlock(&mem->lock);
 }
 
+// for kernel/flightlog.c
+void proc_count_pages(struct task *task, unsigned long *total, unsigned long *resident, unsigned long *shared) {
+    count_pages(task, total, resident, shared);
+}
+
 static int proc_pid_statm_show(struct proc_entry *entry, struct proc_data *buf) {
     struct task *task = proc_get_task(entry);
     if (task == NULL)

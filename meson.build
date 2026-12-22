@@ -120,6 +120,7 @@ src = [
     'kernel/task.c',
     'kernel/group.c',
     'kernel/log.c',
+    'kernel/flightlog.c',
 
     'kernel/fork.c',
     'kernel/exec.c',
