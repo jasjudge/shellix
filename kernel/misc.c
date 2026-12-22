@@ -10,6 +10,8 @@
 #define PRCTL_SET_NAME_ 15
 #define PRCTL_GET_NAME_ 16
 #define PRCTL_SET_SECCOMP_ 22
+#define PRCTL_SET_CHILD_SUBREAPER_ 36
+#define PRCTL_GET_CHILD_SUBREAPER_ 37
 #define SECCOMP_MODE_FILTER_ 2
 #define PRCTL_SET_NO_NEW_PRIVS_ 38
 #define PRCTL_GET_NO_NEW_PRIVS_ 39
@@ -50,6 +52,19 @@ int_t sys_prctl(dword_t option, addr_t arg2, addr_t arg3, addr_t arg4, addr_t ar
                 return _EINVAL;
             current->parent_death_signal = arg2;
             return 0;
+        case PRCTL_SET_CHILD_SUBREAPER_:
+            STRACE("prctl(PR_SET_CHILD_SUBREAPER, %d)", arg2);
+            lock(&pids_lock);
+            current->group->child_subreaper = arg2 != 0;
+            unlock(&pids_lock);
+            return 0;
+        case PRCTL_GET_CHILD_SUBREAPER_: {
+            STRACE("prctl(PR_GET_CHILD_SUBREAPER, %#llx)", (long long) arg2);
+            lock(&pids_lock);
+            int_t is = current->group->child_subreaper;
+            unlock(&pids_lock);
+            return user_put(arg2, is) ? _EFAULT : 0;
+        }
         case PRCTL_GET_PDEATHSIG_:
             STRACE("prctl(PR_GET_PDEATHSIG, %#llx)", (long long) arg2);
             return user_put(arg2, current->parent_death_signal) ? _EFAULT : 0;

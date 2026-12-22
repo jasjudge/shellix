@@ -235,6 +235,9 @@ struct tgroup {
     struct list pgroup;
 
     bool stopped;
+    // PR_SET_CHILD_SUBREAPER: orphaned descendants come here, not to init.
+    // Not inherited by fork. Locked by pids_lock.
+    bool child_subreaper;
     bool continued; // and no parent has waited for that yet
     bool tell_continued; // the parent has to be told
     cond_t stopped_cond;

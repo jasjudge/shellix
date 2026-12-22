@@ -1164,6 +1164,28 @@ static int sock_send_failed(struct fd *sock, int flags) {
     return 0;
 }
 
+// Linux sends a datagram to the address given even when the socket is
+// connected; iOS says EISCONN. To the connected peer it's a plain send;
+// elsewhere the socket is disconnected for this one datagram and connected
+// back to its peer.
+static ssize_t sock_sendto_connected(int real_fd, const void *buf, size_t len, int flags,
+        const struct sockaddr *to, socklen_t to_len) {
+    struct sockaddr_storage peer;
+    socklen_t peer_len = sizeof(peer);
+    if (getpeername(real_fd, (struct sockaddr *) &peer, &peer_len) < 0)
+        return -1;
+    if (peer_len == to_len && memcmp(&peer, to, to_len) == 0)
+        return send(real_fd, buf, len, flags);
+    struct sockaddr unspec = {.sa_family = AF_UNSPEC};
+    if (connect(real_fd, &unspec, sizeof(unspec)) < 0 && errno != EAFNOSUPPORT)
+        return -1;
+    ssize_t res = sendto(real_fd, buf, len, flags, to, to_len);
+    int saved = errno;
+    connect(real_fd, (struct sockaddr *) &peer, peer_len);
+    errno = saved;
+    return res;
+}
+
 int_t sys_sendto(fd_t sock_fd, addr_t buffer_addr, dword_t len, dword_t flags, addr_t sockaddr_addr, dword_t sockaddr_len) {
     struct fd *sock = sock_getfd(sock_fd);
     if (sock == NULL)
@@ -1197,6 +1219,11 @@ int_t sys_sendto(fd_t sock_fd, addr_t buffer_addr, dword_t len, dword_t flags, a
     ssize_t res;
     while ((res = sendto(sock->real_fd, buffer, len, real_flags,
             sockaddr_addr ? (void *) &sockaddr : NULL, sockaddr_len)) < 0) {
+        if (errno == EISCONN && sockaddr_addr && sock->socket.type == SOCK_DGRAM_) {
+            res = sock_sendto_connected(sock->real_fd, buffer, len, real_flags, (void *) &sockaddr, sockaddr_len);
+            if (res >= 0)
+                break;
+        }
         err = sock_send_failed(sock, flags);
         if (err < 0)
             goto error;
@@ -1324,7 +1351,14 @@ int_t sys_recvfrom(fd_t sock_fd, addr_t buffer_addr, dword_t len, dword_t flags,
         return (flags & MSG_TRUNC_) ? (int) n : (int) copy;
     }
 
-    char *buffer = malloc(len);
+    // MSG_TRUNC on a datagram socket returns the datagram's real length,
+    // even when it's longer than the buffer (recv(fd, NULL, 0,
+    // MSG_PEEK|MSG_TRUNC) sizes the next one). The host returns only what it
+    // copied, so it reads into a buffer big enough for any datagram.
+    dword_t guest_len = len;
+    if (flags & MSG_TRUNC_ && sock->socket.type != SOCK_STREAM_ && len < (1 << 20))
+        len = 1 << 20;
+    char *buffer = malloc(len ? len : 1);
     char sockaddr[sockaddr_len];
 
     // Determine whether this call should wait for data:
@@ -1387,7 +1421,8 @@ int_t sys_recvfrom(fd_t sock_fd, addr_t buffer_addr, dword_t len, dword_t flags,
 
     sock_received(sock);
 
-    if (user_write(buffer_addr, buffer, len)) {
+    size_t copy = (size_t) res < guest_len ? (size_t) res : guest_len;
+    if (copy && user_write(buffer_addr, buffer, copy)) {
         free(buffer);
         return _EFAULT;
     }
@@ -1400,6 +1435,8 @@ int_t sys_recvfrom(fd_t sock_fd, addr_t buffer_addr, dword_t len, dword_t flags,
     if (sockaddr_len_addr != 0)
         if (user_put(sockaddr_len_addr, sockaddr_len))
             return _EFAULT;
+    if (!(flags & MSG_TRUNC_) || sock->socket.type == SOCK_STREAM_)
+        return (int_t) copy;
     return res;
 }
 

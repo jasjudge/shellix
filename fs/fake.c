@@ -335,8 +335,14 @@ static int fakefs_mknod(struct mount *mount, const char *path, mode_t_ mode, dev
     stat.rdev = 0;
     if (S_ISBLK(mode) || S_ISCHR(mode))
         stat.rdev = dev;
-    if (path_get_inode(fs, path) == 0)
-        path_create(fs, path, &stat);
+    // A host file left without a database row (after a crash) is taken over,
+    // but a name that really exists gives EEXIST, as on Linux: `mkfifo f` on
+    // an existing file or fifo returned 0, so a mkfifo lock never failed
+    if (path_get_inode(fs, path) != 0) {
+        db_rollback(fs);
+        return _EEXIST;
+    }
+    path_create(fs, path, &stat);
     db_commit(fs);
     return 0;
 }

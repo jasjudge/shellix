@@ -52,13 +52,71 @@ static bool exit_tgroup(struct task *task) {
 
 void (*exit_hook)(struct task *task, int code) = NULL;
 
+static struct task *live_thread(struct tgroup *group) {
+    struct task *thread;
+    list_for_each_entry(&group->threads, thread, group_links) {
+        if (!thread->exiting)
+            return thread;
+    }
+    return NULL;
+}
+
+// Another thread of the process, else the nearest ancestor that set
+// PR_SET_CHILD_SUBREAPER, else init. Called with pids_lock.
 static struct task *find_new_parent(struct task *task) {
-    struct task *new_parent;
-    list_for_each_entry(&task->group->threads, new_parent, group_links) {
-        if (!new_parent->exiting)
+    struct task *new_parent = live_thread(task->group);
+    if (new_parent != NULL)
+        return new_parent;
+    for (struct task *up = task->group->leader->parent; up != NULL && up->group != NULL && up->pid != 1;
+            up = up->group->leader->parent) {
+        if (up->group->child_subreaper && (new_parent = live_thread(up->group)) != NULL)
             return new_parent;
     }
     return pid_get_task(1);
+}
+
+// A process group is orphaned when no member has a parent in another group
+// of the same session (one that could still continue it). `leaving` is the
+// process that's exiting. Called with pids_lock.
+static bool pgrp_orphaned(pid_t_ pgid, struct tgroup *leaving) {
+    struct pid *pid = pid_get(pgid);
+    if (pid == NULL)
+        return true;
+    struct tgroup *member;
+    list_for_each_entry(&pid->pgroup, member, pgroup) {
+        if (member == leaving || member->leader->zombie)
+            continue;
+        struct task *parent = member->leader->parent;
+        // init doesn't count, as on Linux: it never continues a stopped job
+        if (parent == NULL || parent->group == NULL || parent->group == leaving || parent->pid == 1)
+            continue;
+        if (parent->group->pgid != pgid && parent->group->sid == member->sid)
+            return false;
+    }
+    return true;
+}
+
+// POSIX: when an exit orphans a process group that has stopped members, each
+// member gets SIGHUP and then SIGCONT, so a stopped job whose shell is gone
+// doesn't stay stopped forever. Called with pids_lock.
+static void pgrp_orphan_check(pid_t_ pgid, pid_t_ sid, struct tgroup *leaving) {
+    struct pid *pid = pid_get(pgid);
+    if (pid == NULL)
+        return;
+    bool stopped = false;
+    struct tgroup *member;
+    list_for_each_entry(&pid->pgroup, member, pgroup) {
+        if (member != leaving && member->sid == sid && member->stopped)
+            stopped = true;
+    }
+    if (!stopped || !pgrp_orphaned(pgid, leaving))
+        return;
+    list_for_each_entry(&pid->pgroup, member, pgroup) {
+        if (member == leaving || member->leader->zombie)
+            continue;
+        send_signal(member->leader, SIGHUP_, SIGINFO_NIL);
+        send_signal(member->leader, SIGCONT_, SIGINFO_NIL);
+    }
 }
 
 noreturn void do_exit(int status) {
@@ -194,7 +252,21 @@ noreturn void do_exit(int status) {
     // reparent children
     struct task *new_parent = find_new_parent(current);
     struct task *child, *tmp;
+    // the children's process groups, checked for being orphaned once the
+    // whole process is gone
+#define ORPHAN_CHECK_MAX 16
+    pid_t_ child_pgids[ORPHAN_CHECK_MAX];
+    int n_child_pgids = 0;
+    bool last_thread = live_thread(current->group) == NULL;
     list_for_each_entry_safe(&current->children, child, tmp, siblings) {
+        if (last_thread && child->group != NULL && child->group->pgid != current->group->pgid &&
+                child->group->sid == current->group->sid) {
+            int i = 0;
+            while (i < n_child_pgids && child_pgids[i] != child->group->pgid)
+                i++;
+            if (i == n_child_pgids && n_child_pgids < ORPHAN_CHECK_MAX)
+                child_pgids[n_child_pgids++] = child->group->pgid;
+        }
         child->parent = new_parent;
         list_remove(&child->siblings);
         list_add(&new_parent->children, &child->siblings);
@@ -221,6 +293,10 @@ noreturn void do_exit(int status) {
                 }
             }
         }
+
+        pgrp_orphan_check(current->group->pgid, current->group->sid, current->group);
+        for (int i = 0; i < n_child_pgids; i++)
+            pgrp_orphan_check(child_pgids[i], current->group->sid, current->group);
 
         // notify parent that we died
         struct task *parent = leader->parent;

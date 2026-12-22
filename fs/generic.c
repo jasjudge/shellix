@@ -355,9 +355,10 @@ static struct fd *openat_path(struct fd *at, const char *path_raw, int flags, in
             (S_ISREG(fd->type) || S_ISDIR(fd->type) || S_ISLNK(fd->type)))
         goto error;
 
-    if (S_ISLNK(fd->type)) {
-        // path_normalize should have resolved symlinks, but if it didn't,
-        // return an error instead of crashing the whole app.
+    // O_PATH|O_NOFOLLOW opens the link itself (fstat shows S_IFLNK, and
+    // readlinkat(fd, "") reads it). Otherwise path_normalize resolved it,
+    // or it's O_NOFOLLOW, and Linux says ELOOP.
+    if (S_ISLNK(fd->type) && !(flags & O_PATH_ && flags & O_NOFOLLOW_)) {
         err = _ELOOP;
         goto error;
     }
@@ -677,7 +678,19 @@ int generic_utime(struct fd *at, const char *path_raw, struct timespec atime, st
 
 ssize_t generic_readlinkat(struct fd *at, const char *path_raw, char *buf, size_t bufsize) {
     char path[MAX_PATH];
-    int err = path_normalize(at, path_raw, path, N_SYMLINK_NOFOLLOW);
+    int err;
+    if (path_raw[0] == '\0') {
+        // an empty path reads the link an O_PATH|O_NOFOLLOW fd refers to
+        if (at == AT_PWD || !S_ISLNK(at->type))
+            return _ENOENT;
+        char full[MAX_PATH];
+        err = generic_getpath(at, full);
+        if (err < 0)
+            return err;
+        err = path_normalize(AT_PWD, full, path, N_SYMLINK_NOFOLLOW);
+    } else {
+        err = path_normalize(at, path_raw, path, N_SYMLINK_NOFOLLOW);
+    }
     if (err < 0)
         return err;
     struct mount *mount = find_mount_and_trim_path(path);

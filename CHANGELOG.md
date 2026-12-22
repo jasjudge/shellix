@@ -4,6 +4,11 @@ Changes made in this fork by [jasjudge](https://github.com/jasjudge), compared t
 
 ## Unreleased: ARM64
 
+- A stopped job whose shell is gone no longer stays stopped forever: when a process's exit leaves a process group with stopped members and no parent in the session that could continue them, every member gets SIGHUP and then SIGCONT, as POSIX says.
+- `prctl(PR_SET_CHILD_SUBREAPER)` and `PR_GET_CHILD_SUBREAPER` work: orphaned descendants go to the nearest subreaper instead of init (used by tini-style helpers and test runners).
+- `mknod` and `mkfifo` on a name that exists give `EEXIST` (they returned 0 and left the file as it was).
+- `open` with `O_PATH|O_NOFOLLOW` on a symlink opens the link itself, and `readlinkat(fd, "")` reads it (was `ELOOP`).
+- `recv` with `MSG_TRUNC` on a datagram socket returns the datagram's real length, and `sendto` with an address on a connected UDP socket sends there (iOS said `EISCONN`).
 - A program can no longer crash the whole app with a bad memory read. Reading memory a program had marked "no access" (`PROT_NONE`) ended Shellix on the iPhone (a host SIGBUS). The command-line version had a handler that turns such a fault into the program's own segmentation fault, but the app never installed one; now both share it (`asbestos_recover_host_fault`). Reads of `PROT_NONE` pages also fault properly now, as on Linux (before, a page made `PROT_NONE` with `mprotect` could still be read, so guard pages didn't work), and the vdso and vvar pages are marked readable.
 - `mmap` with `MAP_FIXED_NOREPLACE` gives `EEXIST` when something is already mapped there, instead of putting the mapping somewhere else.
 - One program doing many file operations (a `find`, `git status`, or a loop of `stat` or `rename`) no longer slows every other program's file operations down. `stat` held the filesystem's database lock while it asked iOS about the file, and that lock let the same program take it again right away, ahead of the others: on the iPhone other programs' path operations took 12-18 ms instead of ~13 us. Now `stat` asks iOS first, and the lock is taken in turn (`PTHREAD_MUTEX_POLICY_FAIRSHARE_NP`). On the Mac, with a rename loop running, another program's `open` went from 1042 to 112 us, and from 64 to 15 us with a stat loop.
