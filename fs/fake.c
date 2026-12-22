@@ -344,6 +344,15 @@ static int fakefs_mknod(struct mount *mount, const char *path, mode_t_ mode, dev
 static int fakefs_stat(struct mount *mount, const char *path, struct statbuf *fake_stat) {
     SHELLIX_SIGNPOST_SCOPE_BEGIN(fs, "fakefs_stat", _fs_spid);
     struct fakefs_db *fs = &mount->fakefs;
+    // The host is asked first, without the database lock: holding it across
+    // the host call made a program that stats in a loop keep the lock nearly
+    // all the time, and the lock isn't fair, so every other program's path
+    // operations on this filesystem waited (1000x slower on the iPhone).
+    int err = realfs.stat(mount, path, fake_stat);
+    if (err < 0) {
+        SHELLIX_SIGNPOST_SCOPE_END(fs, "fakefs_stat", _fs_spid);
+        return err;
+    }
     db_begin_read(fs);
     struct shellix_stat shellixstat;
     ino_t inode;
@@ -352,12 +361,7 @@ static int fakefs_stat(struct mount *mount, const char *path, struct statbuf *fa
         SHELLIX_SIGNPOST_SCOPE_END(fs, "fakefs_stat", _fs_spid);
         return _ENOENT;
     }
-    int err = realfs.stat(mount, path, fake_stat);
     db_commit(fs);
-    if (err < 0) {
-        SHELLIX_SIGNPOST_SCOPE_END(fs, "fakefs_stat", _fs_spid);
-        return err;
-    }
     fake_stat->inode = inode;
     fake_stat->mode = shellixstat.mode;
     fake_stat->uid = shellixstat.uid;

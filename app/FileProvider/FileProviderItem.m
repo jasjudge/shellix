@@ -198,12 +198,12 @@
     NSLog(@"copying %@ to %@", self.path, url);
     NSURL *itemURL = self.URL;
     NSError *err;
-    sqlite3_mutex_enter(_mount->db.lock);
+    fake_db_lock(&_mount->db);
     [NSFileManager.defaultManager removeItemAtURL:url error:nil];
     BOOL success = [NSFileManager.defaultManager copyItemAtURL:itemURL
                                                          toURL:url
                                                          error:&err];
-    sqlite3_mutex_leave(_mount->db.lock);
+    fake_db_unlock(&_mount->db);
     if (!success) {
         NSLog(@"error copying to %@: %@", url, err);
     }
@@ -213,12 +213,12 @@
     NSLog(@"copying %@ from %@", self.path, url);
     NSURL *itemURL = self.URL;
     NSError *err;
-    sqlite3_mutex_enter(_mount->db.lock);
+    fake_db_lock(&_mount->db);
     [NSFileManager.defaultManager removeItemAtURL:itemURL error:nil];
     BOOL success = [NSFileManager.defaultManager copyItemAtURL:url
                                                          toURL:itemURL
                                                          error:&err];
-    sqlite3_mutex_leave(_mount->db.lock);
+    fake_db_unlock(&_mount->db);
     if (!success) {
         NSLog(@"error copying to %@: %@", url, err);
     }

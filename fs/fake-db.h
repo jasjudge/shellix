@@ -5,6 +5,7 @@
 #include "fs/fix_path.h"
 #include "misc.h"
 #include <stdatomic.h>
+#include <pthread.h>
 #include <stdbool.h>
 
 struct fakefs_db {
@@ -30,7 +31,10 @@ struct fakefs_db {
         sqlite3_stmt *orphan_note;
         sqlite3_stmt *orphan_clear;
     } stmt;
-    sqlite3_mutex *lock;
+    // Taken in turn (fair): SQLite's own mutex isn't, so a program doing
+    // renames or stats in a loop got it back right after letting it go, and
+    // other programs' path operations waited up to ~100 ms each.
+    pthread_mutex_t lock;
 
     // A read transaction is only begun when a query really runs: a lookup
     // that the cache answers doesn't touch SQLite at all.
@@ -99,5 +103,10 @@ void path_rename(struct fakefs_db *fs, const char *src, const char *dst);
 void path_rename_one(struct fakefs_db *fs, const char *src, const char *dst);
 // After a statement that the functions above don't know about changed `inode`
 void fake_cache_forget_inode(struct fakefs_db *fs, inode_t inode);
+
+// The database lock, for code outside fake-db.c that has to keep the
+// database and the files in step (the Files extension)
+void fake_db_lock(struct fakefs_db *fs);
+void fake_db_unlock(struct fakefs_db *fs);
 
 #endif

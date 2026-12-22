@@ -367,13 +367,20 @@ void db_exec_reset(struct fakefs_db *fs, sqlite3_stmt *stmt) {
     db_reset(fs, stmt);
 }
 
+void fake_db_lock(struct fakefs_db *fs) {
+    pthread_mutex_lock(&fs->lock);
+}
+void fake_db_unlock(struct fakefs_db *fs) {
+    pthread_mutex_unlock(&fs->lock);
+}
+
 void db_begin_read(struct fakefs_db *fs) {
-    sqlite3_mutex_enter(fs->lock);
+    fake_db_lock(fs);
     cache_check_outside(fs);
     fs->read_pending = true;
 }
 void db_begin_write(struct fakefs_db *fs) {
-    sqlite3_mutex_enter(fs->lock);
+    fake_db_lock(fs);
     cache_check_outside(fs);
     fs->read_pending = false;
     db_exec_reset(fs, fs->stmt.begin_immediate);
@@ -397,7 +404,7 @@ static void db_end(struct fakefs_db *fs, sqlite3_stmt *end) {
 #endif
     if (wrote && end == fs->stmt.commit)
         checkpointer_note_write(fs);
-    sqlite3_mutex_leave(fs->lock);
+    fake_db_unlock(fs);
 }
 void db_commit(struct fakefs_db *fs) {
     db_end(fs, fs->stmt.commit);
@@ -809,7 +816,15 @@ int fake_db_init(struct fakefs_db *fs, const char *db_path, int root_fd) {
     if (db_exec_oneshot(fs, "delete from orphans") != SQLITE_OK)
         goto init_fail;
 
-    fs->lock = sqlite3_mutex_alloc(SQLITE_MUTEX_FAST);
+    pthread_mutexattr_t lock_attr;
+    pthread_mutexattr_init(&lock_attr);
+#if defined(__APPLE__)
+    // Apple's default mutex lets the thread that just unlocked take it again
+    // ahead of the ones waiting; fairshare hands it to them in turn
+    pthread_mutexattr_setpolicy_np(&lock_attr, PTHREAD_MUTEX_POLICY_FAIRSHARE_NP);
+#endif
+    pthread_mutex_init(&fs->lock, &lock_attr);
+    pthread_mutexattr_destroy(&lock_attr);
     // [T-fakefs-db-init-no-die] Each cached statement must prepare successfully;
     // a NULL would crash later at runtime. On any failure, fail the mount.
 #define PREPARE_OR_FAIL(field, sql) \
